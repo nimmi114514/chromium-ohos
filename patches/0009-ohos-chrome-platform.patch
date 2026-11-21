@@ -11914,7 +11914,7 @@ index d3eafb8923..afe2d7ec61 100644
        is_rtl ? std::min(tab_strip_bounds.x(),
                          region_bounds.x() + trailing_reserved_width)
 diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-index fd90fbd1dc..0b503f54cc 100644
+index fd90fbd1dc..5e3088790b 100644
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 @@ -126,6 +126,11 @@ struct BrowserViewTabbedLayoutImpl::HorizontalLayout {
@@ -11929,7 +11929,7 @@ index fd90fbd1dc..0b503f54cc 100644
    int side_panel_width = 0;
    int min_content_width = 0;
  
-@@ -226,7 +231,22 @@ struct BrowserViewTabbedLayoutImpl::TransientLayoutData {
+@@ -226,12 +231,31 @@ struct BrowserViewTabbedLayoutImpl::TransientLayoutData {
    SeparatorInfo separator_info;
    SidePanelContentAnimation side_panel_content_animation;
  
@@ -11944,25 +11944,37 @@ index fd90fbd1dc..0b503f54cc 100644
 +  }
 +
    double vertical_tabs_top_corner() const {
-+    // OHOS expansion overlays the page, so use the existing flyout corner
-+    // treatment instead of the outward corners joining a docked strip.
-+    if (const double overlay = vertical_tabs_overlay_amount(); overlay > 0.0) {
-+      return -overlay;
-+    }
      double top_corner = vertical_tab_strip_animation.top_corner;
      if (organizer_panel_animation.blend_with_vertical_tabs) {
        top_corner =
-@@ -236,6 +256,9 @@ struct BrowserViewTabbedLayoutImpl::TransientLayoutData {
+           std::min(top_corner, organizer_panel_animation.tab_strip_corners);
+     }
++#if BUILDFLAG(IS_OHOS)
++    if (tab_strip_type == TabStripType::kVertical) {
++      // Preserve the collapsed rail's original joining corner. Shrink it to
++      // zero before growing the flyout's inward radius, using the same
++      // expansion progress for both sides of the transition.
++      const double overlay = vertical_tabs_overlay_amount();
++      top_corner = (1.0 - overlay) * top_corner - overlay;
++    }
++#endif
+     return top_corner;
    }
  
-   double vertical_tabs_bottom_corner() const {
-+    if (const double overlay = vertical_tabs_overlay_amount(); overlay > 0.0) {
-+      return -overlay;
-+    }
-     double bottom_corner = vertical_tab_strip_animation.bottom_corner;
-     if (organizer_panel_animation.blend_with_vertical_tabs) {
+@@ -241,6 +265,12 @@ struct BrowserViewTabbedLayoutImpl::TransientLayoutData {
        bottom_corner =
-@@ -505,6 +528,14 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
+           std::min(bottom_corner, organizer_panel_animation.tab_strip_corners);
+     }
++#if BUILDFLAG(IS_OHOS)
++    if (tab_strip_type == TabStripType::kVertical) {
++      const double overlay = vertical_tabs_overlay_amount();
++      bottom_corner = (1.0 - overlay) * bottom_corner - overlay;
++    }
++#endif
+     return bottom_corner;
+   }
+ 
+@@ -505,6 +535,14 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
      }
    }
  
@@ -11977,7 +11989,7 @@ index fd90fbd1dc..0b503f54cc 100644
    // Get information about the toolbar-height side panel, if present.
    int min_side_panel_width = 0;
    int preferred_side_panel_width = 0;
-@@ -911,6 +942,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -911,6 +949,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
        int vertical_tab_strip_width =
            horizontal_layout.vertical_tab_strip_width +
            vertical_tab_strip_hover_width;
@@ -11989,16 +12001,84 @@ index fd90fbd1dc..0b503f54cc 100644
  
        // The overall width during an expand must change monotonically.
        if (vertical_tab_strip_animation.current_motion ==
-@@ -1664,7 +1700,8 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1647,6 +1690,14 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+     } else {
+       vertical_tabs_background->SetPrimaryColor(frame_color);
+     }
++#if BUILDFLAG(IS_OHOS)
++    // Fade from an opaque collapsed rail to a tinted backdrop material. Keep
++    // the theme color for contrast instead of fading the tab contents layer.
++    auto material_color = frame_color;
++    material_color.opacity = static_cast<float>(
++        1.0 - 0.24 * layout_data_->vertical_tabs_overlay_amount());
++    vertical_tabs_background->SetPrimaryColor(material_color);
++#endif
+ 
+     // Ensure that corners of the window remain rounded.
+     CustomCornersBackground::Corners vertical_tabs_corners;
+@@ -1663,10 +1714,15 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+     // bar, draw a curved corner.
      const double top_corner = layout_data_->vertical_tabs_top_corner();
      if (top_corner < 0.0) {
++#if BUILDFLAG(IS_OHOS)
++      vertical_tabs_corners[CornerOrientation::kTopTrailing].type =
++          CustomCornersBackground::CornerType::kRounded;
++#else
        vertical_tabs_corners[CornerOrientation::kTopTrailing].type =
--          views().vertical_tab_strip_region_view->is_expanded_on_hover()
-+          (views().vertical_tab_strip_region_view->is_expanded_on_hover() ||
-+           layout_data_->vertical_tabs_overlay_amount() > 0.0)
+           views().vertical_tab_strip_region_view->is_expanded_on_hover()
                ? CustomCornersBackground::CornerType::kRounded
                : CustomCornersBackground::CornerType::kRoundedWithBackground;
++#endif
        vertical_tabs_corners[CornerOrientation::kTopTrailing].radius =
+           base::ClampRound(vertical_tabs_background->default_radius() *
+                            -top_corner);
+@@ -1693,9 +1749,13 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+     // Apply shadow for expand-on-hover.
+     auto* const shadow_frame =
+         views().vertical_tab_strip_region_view->shadow_frame();
+-    if (vertical_tabs_bottom_corner_amount > 0.0) {
++    double shadow_opacity = vertical_tabs_bottom_corner_amount;
++#if BUILDFLAG(IS_OHOS)
++    shadow_opacity = layout_data_->vertical_tabs_overlay_amount();
++#endif
++    if (shadow_opacity > 0.0) {
+       shadow_frame->SetShadowCornerRadius(vertical_tabs_bottom_corner_size);
+-      shadow_frame->SetShadowOpacity(vertical_tabs_bottom_corner_amount);
++      shadow_frame->SetShadowOpacity(shadow_opacity);
+       shadow_frame->SetShadowVisible(true);
+     } else {
+       shadow_frame->SetShadowVisible(false);
+@@ -1720,7 +1780,8 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+         (top_corner == 0.0 && !params.leading_exclusion.IsEmpty())) {
+       vertical_tabs_outline.top = true;
+     }
+-    if (animation.expand_on_hover_width > 0.0) {
++    if (animation.expand_on_hover_width > 0.0 ||
++        layout_data_->vertical_tabs_overlay_amount() > 0.0) {
+       vertical_tabs_outline.bottom = true;
+     }
+     vertical_tabs_background->SetOutline(vertical_tabs_outline);
+@@ -1766,6 +1827,20 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+       }
+     }
+ 
++#if BUILDFLAG(IS_OHOS)
++    // The panel and page share Chromium's compositor. Sample that backdrop
++    // directly, bounded by the same rounded path used to paint the material.
++    // Animate the filter with expansion without enabling global glass mode.
++    auto* panel_layer = views().vertical_tab_strip_region_view->layer();
++    const float overlay = layout_data_->vertical_tabs_overlay_amount();
++    if (overlay > 0.0f) {
++      panel_layer->SetBackdropFilterBounds(
++          vertical_tabs_background->GetBackgroundPath());
++    } else {
++      panel_layer->ClearBackdropFilterBounds();
++    }
++    panel_layer->SetBackgroundBlur(16.0f * overlay);
++#endif
+     views().vertical_tab_strip_region_view->UpdatePanelClips();
+ 
+   } else if (layout_data_->tab_strip_type == TabStripType::kHorizontal &&
 diff --git a/chrome/browser/ui/views/hats/BUILD.gn b/chrome/browser/ui/views/hats/BUILD.gn
 index 74add92a1f..cef977a865 100644
 --- a/chrome/browser/ui/views/hats/BUILD.gn
