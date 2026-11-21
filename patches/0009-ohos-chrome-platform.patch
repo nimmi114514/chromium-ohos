@@ -11842,7 +11842,7 @@ index 1d0f0e8863..7d2c52a9d5 100644
  #include "base/byte_size.h"
  #include "base/check.h"
 diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
-index d3eafb8923..dd32945939 100644
+index d3eafb8923..afe2d7ec61 100644
 --- a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
 +++ b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
 @@ -4,6 +4,7 @@
@@ -11853,6 +11853,152 @@ index d3eafb8923..dd32945939 100644
  #include "base/feature_list.h"
  #include "base/functional/bind.h"
  #include "base/task/single_thread_task_runner.h"
+@@ -364,6 +365,37 @@ void HorizontalTabStripRegionViewOld::Layout(PassKey) {
+     // set the bounds.
+     button_to_paint_to_layer->SetBoundsRect(button_new_bounds);
+   }
++
++#if BUILDFLAG(IS_OHOS)
++  // WindowManager can apply the tear-off window's final size asynchronously,
++  // after TabDragController has positioned the tabs using its initial size.
++  // The dragged views live outside TabContainer, so normal flex layout does
++  // not bring them back inside the resized strip. Account for that resize
++  // here, where the strip and its trailing controls have their actual bounds.
++  TabDragContext* context = tab_strip_->GetDragContext();
++  TabDragController* controller = context->GetDragController();
++  if (controller && TabDragController::IsAttachedTo(context)) {
++    const auto& session = controller->GetSessionData();
++    if (session.num_dragging_tabs() == context->GetTabStripModel()->count()) {
++      const auto dragged_views = session.attached_views();
++      int right = 0;
++      for (views::View* view : dragged_views) {
++        right = std::max(right, view->bounds().right());
++      }
++      const int overflow = right - tab_strip_->width();
++      if (overflow > 0) {
++        std::vector<gfx::Rect> bounds;
++        for (views::View* view : dragged_views) {
++          gfx::Rect bound = view->bounds();
++          bound.Offset(-overflow, 0);
++          bounds.push_back(bound);
++        }
++        context->GetPositioningDelegate()->SetBoundsForDrag(dragged_views,
++                                                           bounds);
++      }
++    }
++  }
++#endif
+ }
+ 
+ bool HorizontalTabStripRegionViewOld::CanDrop(const OSExchangeData& data) {
+@@ -879,6 +911,10 @@ gfx::Rect HorizontalTabStripRegionViewNew::GetTabStripDraggableBounds() const {
+   // handle, action container, and new tab button). This allows the tab strip to
+   // expand into available space during a drag while preventing tabs from being
+   // dragged past the new tab button into the frame grab handle area.
++  const gfx::Rect tab_strip_bounds = tab_strip_view()->GetBoundsInScreen();
++  const gfx::Rect region_bounds = GetBoundsInScreen();
++  const bool is_rtl = base::i18n::IsRTL();
++
+   int trailing_reserved_width = 0;
+   if (reserved_grab_handle_space_) {
+     trailing_reserved_width +=
+@@ -893,10 +929,6 @@ gfx::Rect HorizontalTabStripRegionViewNew::GetTabStripDraggableBounds() const {
+     trailing_reserved_width += new_tab_button_->GetPreferredSize().width();
+   }
+ 
+-  const gfx::Rect tab_strip_bounds = tab_strip_view()->GetBoundsInScreen();
+-  const gfx::Rect region_bounds = GetBoundsInScreen();
+-  const bool is_rtl = base::i18n::IsRTL();
+-
+   const int start_x =
+       is_rtl ? std::min(tab_strip_bounds.x(),
+                         region_bounds.x() + trailing_reserved_width)
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+index fd90fbd1dc..0b503f54cc 100644
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -126,6 +126,11 @@ struct BrowserViewTabbedLayoutImpl::HorizontalLayout {
+   VerticalTabStripCollapsedState vertical_tab_strip_collapsed_state =
+       VerticalTabStripCollapsedState::kExpanded;
+   int vertical_tab_strip_width = 0;
++#if BUILDFLAG(IS_OHOS)
++  // The expanded strip overlays the page; only its collapsed rail participates
++  // in horizontal space allocation.
++  int vertical_tab_strip_overlay_width = 0;
++#endif
+   int side_panel_width = 0;
+   int min_content_width = 0;
+ 
+@@ -226,7 +231,22 @@ struct BrowserViewTabbedLayoutImpl::TransientLayoutData {
+   SeparatorInfo separator_info;
+   SidePanelContentAnimation side_panel_content_animation;
+ 
++  double vertical_tabs_overlay_amount() const {
++#if BUILDFLAG(IS_OHOS)
++    if (tab_strip_type == TabStripType::kVertical) {
++      return std::max(vertical_tab_strip_animation.tab_strip_width,
++                      vertical_tab_strip_animation.expand_on_hover_width);
++    }
++#endif
++    return 0.0;
++  }
++
+   double vertical_tabs_top_corner() const {
++    // OHOS expansion overlays the page, so use the existing flyout corner
++    // treatment instead of the outward corners joining a docked strip.
++    if (const double overlay = vertical_tabs_overlay_amount(); overlay > 0.0) {
++      return -overlay;
++    }
+     double top_corner = vertical_tab_strip_animation.top_corner;
+     if (organizer_panel_animation.blend_with_vertical_tabs) {
+       top_corner =
+@@ -236,6 +256,9 @@ struct BrowserViewTabbedLayoutImpl::TransientLayoutData {
+   }
+ 
+   double vertical_tabs_bottom_corner() const {
++    if (const double overlay = vertical_tabs_overlay_amount(); overlay > 0.0) {
++      return -overlay;
++    }
+     double bottom_corner = vertical_tab_strip_animation.bottom_corner;
+     if (organizer_panel_animation.blend_with_vertical_tabs) {
+       bottom_corner =
+@@ -505,6 +528,14 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
+     }
+   }
+ 
++#if BUILDFLAG(IS_OHOS)
++  if (layout_data_->tab_strip_type == TabStripType::kVertical) {
++    layout.vertical_tab_strip_overlay_width = preferred_vertical_tab_strip_width;
++    min_vertical_tab_strip_width = tabs::kVerticalTabStripCollapsedWidth;
++    preferred_vertical_tab_strip_width = min_vertical_tab_strip_width;
++  }
++#endif
++
+   // Get information about the toolbar-height side panel, if present.
+   int min_side_panel_width = 0;
+   int preferred_side_panel_width = 0;
+@@ -911,6 +942,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+       int vertical_tab_strip_width =
+           horizontal_layout.vertical_tab_strip_width +
+           vertical_tab_strip_hover_width;
++#if BUILDFLAG(IS_OHOS)
++      vertical_tab_strip_width = std::max(
++          vertical_tab_strip_width,
++          horizontal_layout.vertical_tab_strip_overlay_width);
++#endif
+ 
+       // The overall width during an expand must change monotonically.
+       if (vertical_tab_strip_animation.current_motion ==
+@@ -1664,7 +1700,8 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+     const double top_corner = layout_data_->vertical_tabs_top_corner();
+     if (top_corner < 0.0) {
+       vertical_tabs_corners[CornerOrientation::kTopTrailing].type =
+-          views().vertical_tab_strip_region_view->is_expanded_on_hover()
++          (views().vertical_tab_strip_region_view->is_expanded_on_hover() ||
++           layout_data_->vertical_tabs_overlay_amount() > 0.0)
+               ? CustomCornersBackground::CornerType::kRounded
+               : CustomCornersBackground::CornerType::kRoundedWithBackground;
+       vertical_tabs_corners[CornerOrientation::kTopTrailing].radius =
 diff --git a/chrome/browser/ui/views/hats/BUILD.gn b/chrome/browser/ui/views/hats/BUILD.gn
 index 74add92a1f..cef977a865 100644
 --- a/chrome/browser/ui/views/hats/BUILD.gn
@@ -12301,7 +12447,7 @@ index 49c1fc958a..5cdfe6e8f2 100644
  #include "base/functional/bind.h"
  #include "base/functional/callback.h"
 diff --git a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
-index 31c468370b..764c60e0f8 100644
+index 31c468370b..37e61006a8 100644
 --- a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
 +++ b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
 @@ -74,6 +74,7 @@
@@ -12397,7 +12543,26 @@ index 31c468370b..764c60e0f8 100644
    attached_context_tabs_closed_tracker_.reset();
  
    bring_to_front_timer_.Stop();
-@@ -2731,10 +2758,76 @@ void TabDragController::BringWindowUnderPointToFront(
+@@ -2586,7 +2613,8 @@ void TabDragController::CompleteDrag() {
+     }
+ 
+     // If source window was maximized - maximize the new window as well.
+-#if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_MAC)
++#if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_MAC) && \
++    !BUILDFLAG(IS_OHOS)
+     // Keeping maximized state breaks snap to Grid on Windows when dragging
+     // tabs from maximized windows. TODO:(crbug.com/41321838) Explore doing this
+     // for other desktop OS's. kMaximizedStateRetainedOnTabDrag in
+@@ -2598,7 +2626,7 @@ void TabDragController::CompleteDrag() {
+     if (was_source_maximized_ || was_source_fullscreen_) {
+       MaximizeAttachedWindow();
+     }
+-#endif  // !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_MAC)
++#endif
+   }
+   OnContextStoppedDragging();
+ 
+@@ -2731,10 +2759,81 @@ void TabDragController::BringWindowUnderPointToFront(
  TabDragController::Liveness TabDragController::SetCapture(
      TabDragContext* context) {
    auto ref = weak_factory_.GetWeakPtr();
@@ -12444,12 +12609,17 @@ index 31c468370b..764c60e0f8 100644
 +  } else if (ohos_tab_drag_widget_ != widget) {
 +    // The drag moved to another browser window (tear-off or merge). Ask the
 +    // system to migrate the pointer stream, including the implicit press that
-+    // the new window never saw. The target window is often still being created
-+    // here, so a rejection is normal: keep the drag on the previous window and
-+    // retry when the context is captured again.
++    // the new window never saw. The target window may still be initializing,
++    // so a rejection can be transient. Disarm the native event filter on
++    // failure: if the source window is being closed as part of a merge,
++    // subsequent events cannot be delivered to its XComponent and the real
++    // UP/CANCEL would be lost, leaving the UI event stream stuck. A later
++    // capture can arm the filter for the new owner.
 +    if (!event_source->ShiftWindowEvent(ohos_tab_drag_widget_, widget)) {
 +      VLOG(1) << "[OhosTabDrag] shift to " << widget << " failed, stay on "
 +              << ohos_tab_drag_widget_;
++      event_source->EndTabDragging();
++      ohos_tab_drag_widget_ = gfx::kNullAcceleratedWidget;
 +      return false;
 +    }
 +  } else {
@@ -12474,6 +12644,68 @@ index 31c468370b..764c60e0f8 100644
  bool TabDragController::IsDraggingTab(content::WebContents* contents) const {
    for (auto& drag_data : drag_data_.tab_drag_data_) {
      if (drag_data.contents == contents) {
+@@ -2826,22 +2925,35 @@ void TabDragController::AdjustTabBoundsForDrag(
+   const int current_tab_area_width =
+       positioning_delegate->GetTabDragAreaWidth();
+ 
++  // Use the target window's layout, not the source window's saved tab bounds.
++#if BUILDFLAG(IS_OHOS)
++  // A detached OHOS window can report an equal tab area even though its
++  // trailing controls leave less usable room. Always recompute and clamp the
++  // dragged tabs after the new window has laid out, following Chromium 132's
++  // target-layout calculation while also covering that OHOS sizing case.
++  const float leading_ratio = previous_tab_area_width > 0
++                                  ? first_tab_leading_x /
++                                        static_cast<float>(previous_tab_area_width)
++                                  : 0.0f;
++  drag_bounds = positioning_delegate->CalculateBoundsForDraggedViews(
++      drag_data_.attached_views());
++  const int dragged_width =
++      drag_bounds.back().right() - drag_bounds.front().x();
++  const int maximum_tab_x =
++      std::max(0, current_tab_area_width - dragged_width);
++  const int leading_tab_x = std::clamp(
++      static_cast<int>(leading_ratio * current_tab_area_width), 0,
++      maximum_tab_x);
++  OffsetX(leading_tab_x, &drag_bounds);
++#else
+   // If the new tabstrip region is smaller than the old, resize and reposition
+   // the tabs to provide a sense of continuity.
+   if (current_tab_area_width < previous_tab_area_width) {
+-    // TODO(crbug.com/40839358): Fix the case where the source window
+-    // spans two monitors horizontally, and IsRTL is true.
+-
+-    // `leading_ratio` is the proportion of the previous tab area width which is
+-    // ahead of the first dragged tab's previous position.
+     const float leading_ratio =
+         first_tab_leading_x / static_cast<float>(previous_tab_area_width);
+-
+-    // If the tabs can fit within the new tab area with room to spare, align
+-    // them within it so the leading tab is in the same position as it was in
+-    // the previous tab area, proportionally speaking.
++    drag_bounds = positioning_delegate->CalculateBoundsForDraggedViews(
++        drag_data_.attached_views());
+     if (drag_bounds.back().right() < current_tab_area_width) {
+-      // The tabs must stay within the tabstrip.
+       const int maximum_tab_x =
+           current_tab_area_width -
+           (drag_bounds.back().right() - drag_bounds.front().x());
+@@ -2853,6 +2965,7 @@ void TabDragController::AdjustTabBoundsForDrag(
+   } else {
+     OffsetX(first_tab_leading_x, &drag_bounds);
+   }
++#endif
+   positioning_delegate->SetBoundsForDrag(drag_data_.attached_views(),
+                                          drag_bounds);
+ }
+@@ -2998,6 +3111,7 @@ gfx::Vector2d TabDragController::CalculateWindowDragOffset() {
+       source_view->parent(), attached_context_, desired_cursor_pos_in_widget);
+   views::View::ConvertPointToWidget(attached_context_,
+                                     &desired_cursor_pos_in_widget);
++
+   return desired_cursor_pos_in_widget.OffsetFromOrigin();
+ }
+ 
 diff --git a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h
 index a962420a7f..b657576169 100644
 --- a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h

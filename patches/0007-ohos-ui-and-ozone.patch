@@ -9985,10 +9985,10 @@ index 0000000000..b1007cd18b
 +#endif  // UI_OZONE_PLATFORM_OHOS_COMMON_OHOS_UTIL_H_
 diff --git a/ui/ozone/platform/ohos/drag/ohos_desktop_window_move_client.cc b/ui/ozone/platform/ohos/drag/ohos_desktop_window_move_client.cc
 new file mode 100644
-index 0000000000..ff3a6fcc80
+index 0000000000..e344908724
 --- /dev/null
 +++ b/ui/ozone/platform/ohos/drag/ohos_desktop_window_move_client.cc
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,134 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -10019,6 +10019,8 @@ index 0000000000..ff3a6fcc80
 + */
 +
 +#include "ui/ozone/platform/ohos/drag/ohos_desktop_window_move_client.h"
++
++#include <algorithm>
 +
 +#include "ui/display/screen.h"
 +#include "ui/events/event.h"
@@ -10079,7 +10081,7 @@ index 0000000000..ff3a6fcc80
 +
 +  const base::TimeTicks now = base::TimeTicks::Now();
 +  if (!last_bounds_request_.is_null() &&
-+      now - last_bounds_request_ < kBoundsRequestInterval) {
++      now - last_bounds_request_ < bounds_request_interval_) {
 +    return;
 +  }
 +  last_bounds_request_ = now;
@@ -10099,6 +10101,14 @@ index 0000000000..ff3a6fcc80
 +    const gfx::Vector2d& drag_offset) {
 +  display::Display current_display = window_delegate_->GetCurrentDisplay();
 +  float device_scale_factor = current_display.device_scale_factor();
++  const float refresh_rate = current_display.display_frequency();
++  if (refresh_rate > 0.0f) {
++    const float clamped_refresh_rate =
++        std::clamp(refresh_rate, 30.0f, 144.0f);
++    bounds_request_interval_ = base::Seconds(1.0 / clamped_refresh_rate);
++  } else {
++    bounds_request_interval_ = base::Milliseconds(16);
++  }
 +  window_offset_.set_x(drag_offset.x() * device_scale_factor);
 +  window_offset_.set_y(drag_offset.y() * device_scale_factor);
 +  return move_loop_.RunMoveLoop(can_grab_pointer,
@@ -10113,13 +10123,12 @@ index 0000000000..ff3a6fcc80
 +}
 +
 +}  // namespace ui
-\ No newline at end of file
 diff --git a/ui/ozone/platform/ohos/drag/ohos_desktop_window_move_client.h b/ui/ozone/platform/ohos/drag/ohos_desktop_window_move_client.h
 new file mode 100644
-index 0000000000..5fe9ad615e
+index 0000000000..e0bb973717
 --- /dev/null
 +++ b/ui/ozone/platform/ohos/drag/ohos_desktop_window_move_client.h
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,109 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -10217,8 +10226,10 @@ index 0000000000..5fe9ad615e
 +  // A pointer stream can be much faster than the compositor, and every bounds
 +  // request costs a cross-language call plus a window-manager IPC. Coalesce
 +  // them to at most one per interval and replay the last one on release.
-+  static constexpr base::TimeDelta kBoundsRequestInterval =
-+      base::Milliseconds(16);
++  // Follow the target display refresh rate. A fixed 16 ms interval caps
++  // detached-window dragging at about 60 updates per second on high-refresh
++  // displays.
++  base::TimeDelta bounds_request_interval_ = base::Milliseconds(16);
 +  base::TimeTicks last_bounds_request_;
 +  gfx::Rect pending_bounds_;
 +  bool has_pending_bounds_ = false;
@@ -10227,7 +10238,6 @@ index 0000000000..5fe9ad615e
 +}  // namespace ui
 +
 +#endif  // UI_OZONE_PLATFORM_OHOS_DESKTOP_WINDOW_MOVE_CLIENT_H_
-\ No newline at end of file
 diff --git a/ui/ozone/platform/ohos/drag/ohos_drag_manager.cc b/ui/ozone/platform/ohos/drag/ohos_drag_manager.cc
 new file mode 100644
 index 0000000000..56a287927e

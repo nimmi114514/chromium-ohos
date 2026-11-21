@@ -27138,10 +27138,10 @@ index 0000000000..b950929cc8
 +}
 diff --git a/ohos/adapter/web_entry/chrome/chrome_loader.cc b/ohos/adapter/web_entry/chrome/chrome_loader.cc
 new file mode 100644
-index 0000000000..4485bb10c6
+index 0000000000..d501ebcef0
 --- /dev/null
 +++ b/ohos/adapter/web_entry/chrome/chrome_loader.cc
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,140 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -27247,6 +27247,10 @@ index 0000000000..4485bb10c6
 +      // infobar on every startup. Every runtime feature also declares a
 +      // same-named base::Feature, so this reaches the renderer as well.
 +      "--enable-features=UseOzonePlatform,MiddleClickAutoscroll",
++      // Keep the legacy tab strip on OHOS. It uses the upstream positioning
++      // delegate during tab tear-off so tabs are laid out in the new window
++      // before it is shown, matching the mature Chromium 132 behavior.
++      "--disable-features=TabStripUnification",
 +      "--ozone-platform=ohos",
 +      "--enable-logging",
 +      "--ozone-dump-file=/data/storage/el2/base/cache/",

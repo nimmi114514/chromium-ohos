@@ -1,6 +1,6 @@
 {
   "revision": "566635fe3ce2912169a6ca76a00a7ee1d8e400e9",
-  "modified_files": 1093,
+  "modified_files": 1094,
   "added_files": 868,
   "deleted_files": 0,
   "replay_matches_worktree": true,
@@ -33,12 +33,12 @@
     {
       "name": "0006-ohos-native-adapter.patch",
       "files": 411,
-      "sha256": "3e35a54654e9d3bdbb7b2e71ae7cd8d604fa684f9dd5859f5566a54f345a1f48"
+      "sha256": "b4d653a54635e7d0ef59a7ec021a1bcca5bdb7bc933dcf5eca87e6857e533308"
     },
     {
       "name": "0007-ohos-ui-and-ozone.patch",
       "files": 224,
-      "sha256": "29b12aec8d2f6c4c6117e6cf9d6ac3a7d5c41fcee955c59a48580ed692193fc2"
+      "sha256": "5582cb84e43c403f14971723c2d5efc7bb28b4e3e03254bf456df64a87ad8567"
     },
     {
       "name": "0008-ohos-third-party-platforms.patch",
@@ -47,8 +47,8 @@
     },
     {
       "name": "0009-ohos-chrome-platform.patch",
-      "files": 438,
-      "sha256": "e16a311e683cb97bbf1d0fe52e9427ce6a8759b0aabb94b7fc9c9cd431b0f06d"
+      "files": 439,
+      "sha256": "bbec2b43711ff12f93081b35a5a071d8ba236e7295d76f8a5fdcb45acf428dc6"
     },
     {
       "name": "0010-ohos-shared-components.patch",
