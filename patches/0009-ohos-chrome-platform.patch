@@ -11830,7 +11830,7 @@ index 6bff662b1f..8657647e73 100644
    raw_ptr<BrowserView, AcrossTasksDanglingUntriaged> browser_view_ = nullptr;
  
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index 1d0f0e8863..7d2c52a9d5 100644
+index 1d0f0e8863..399efdf918 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
 @@ -12,6 +12,7 @@
@@ -11841,6 +11841,33 @@ index 1d0f0e8863..7d2c52a9d5 100644
  #include "base/auto_reset.h"
  #include "base/byte_size.h"
  #include "base/check.h"
+@@ -1003,10 +1004,16 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+     vertical_tab_strip_region_view_ =
+         AddChildView(std::move(vertical_tab_strip_container));
+ 
++    const auto vertical_connection_radius =
++#if BUILDFLAG(IS_OHOS)
++        views::ShapeContextTokens::kMenuRadius;
++#else
++        views::ShapeContextTokens::kContentSeparatorRadius;
++#endif
+     vertical_tab_strip_top_corner_ =
+         AddChildView(std::make_unique<CustomFloatingCorner>(
+             *this, CornerOrientation::kTopLeading,
+-            views::ShapeContextTokens::kContentSeparatorRadius,
++            vertical_connection_radius,
+             CustomFloatingCorner::FrameTheme(), kColorVerticalTabStripShadow,
+             /*is_vertical_window_edge=*/true));
+     vertical_tab_strip_top_corner_->SetProperty(
+@@ -1015,7 +1022,7 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+     vertical_tab_strip_bottom_corner_ =
+         AddChildView(std::make_unique<CustomFloatingCorner>(
+             *this, CornerOrientation::kBottomLeading,
+-            views::ShapeContextTokens::kContentSeparatorRadius,
++            vertical_connection_radius,
+             CustomFloatingCorner::FrameTheme(), kColorVerticalTabStripShadow,
+             /*is_vertical_window_edge=*/true));
+     vertical_tab_strip_bottom_corner_->SetProperty(
 diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
 index d3eafb8923..afe2d7ec61 100644
 --- a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
@@ -11914,10 +11941,18 @@ index d3eafb8923..afe2d7ec61 100644
        is_rtl ? std::min(tab_strip_bounds.x(),
                          region_bounds.x() + trailing_reserved_width)
 diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-index fd90fbd1dc..5e3088790b 100644
+index fd90fbd1dc..49812b9a5c 100644
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-@@ -126,6 +126,11 @@ struct BrowserViewTabbedLayoutImpl::HorizontalLayout {
+@@ -55,6 +55,7 @@
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/geometry/size_conversions.h"
+ #include "ui/views/controls/separator.h"
++#include "ui/views/layout/layout_provider.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_class_properties.h"
+ #include "ui/views/view_utils.h"
+@@ -126,6 +127,11 @@ struct BrowserViewTabbedLayoutImpl::HorizontalLayout {
    VerticalTabStripCollapsedState vertical_tab_strip_collapsed_state =
        VerticalTabStripCollapsedState::kExpanded;
    int vertical_tab_strip_width = 0;
@@ -11929,7 +11964,7 @@ index fd90fbd1dc..5e3088790b 100644
    int side_panel_width = 0;
    int min_content_width = 0;
  
-@@ -226,12 +231,31 @@ struct BrowserViewTabbedLayoutImpl::TransientLayoutData {
+@@ -226,12 +232,31 @@ struct BrowserViewTabbedLayoutImpl::TransientLayoutData {
    SeparatorInfo separator_info;
    SidePanelContentAnimation side_panel_content_animation;
  
@@ -11961,7 +11996,7 @@ index fd90fbd1dc..5e3088790b 100644
      return top_corner;
    }
  
-@@ -241,6 +265,12 @@ struct BrowserViewTabbedLayoutImpl::TransientLayoutData {
+@@ -241,6 +266,12 @@ struct BrowserViewTabbedLayoutImpl::TransientLayoutData {
        bottom_corner =
            std::min(bottom_corner, organizer_panel_animation.tab_strip_corners);
      }
@@ -11974,7 +12009,7 @@ index fd90fbd1dc..5e3088790b 100644
      return bottom_corner;
    }
  
-@@ -505,6 +535,14 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
+@@ -505,6 +536,14 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
      }
    }
  
@@ -11989,7 +12024,7 @@ index fd90fbd1dc..5e3088790b 100644
    // Get information about the toolbar-height side panel, if present.
    int min_side_panel_width = 0;
    int preferred_side_panel_width = 0;
-@@ -911,6 +949,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -911,6 +950,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
        int vertical_tab_strip_width =
            horizontal_layout.vertical_tab_strip_width +
            vertical_tab_strip_hover_width;
@@ -12001,7 +12036,7 @@ index fd90fbd1dc..5e3088790b 100644
  
        // The overall width during an expand must change monotonically.
        if (vertical_tab_strip_animation.current_motion ==
-@@ -1647,6 +1690,14 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1647,6 +1691,14 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      } else {
        vertical_tabs_background->SetPrimaryColor(frame_color);
      }
@@ -12010,13 +12045,26 @@ index fd90fbd1dc..5e3088790b 100644
 +    // the theme color for contrast instead of fading the tab contents layer.
 +    auto material_color = frame_color;
 +    material_color.opacity = static_cast<float>(
-+        1.0 - 0.24 * layout_data_->vertical_tabs_overlay_amount());
++        1.0 - 0.36 * layout_data_->vertical_tabs_overlay_amount());
 +    vertical_tabs_background->SetPrimaryColor(material_color);
 +#endif
  
      // Ensure that corners of the window remain rounded.
      CustomCornersBackground::Corners vertical_tabs_corners;
-@@ -1663,10 +1714,15 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1659,17 +1711,30 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+           vertical_tabs_background->GetWindowCorner(/*upper=*/false);
+     }
+ 
++    int vertical_corner_radius = vertical_tabs_background->default_radius();
++#if BUILDFLAG(IS_OHOS)
++    // Match the floating panel corners to the popup-menu radius already used
++    // by the collapsed rail's connection corners.
++    vertical_corner_radius =
++        views::LayoutProvider::Get()->GetCornerRadiusMetric(
++            views::ShapeContextTokens::kMenuRadius);
++#endif
++
+     // When the vertical tabs are below the toolbar but next to the bookmarks
      // bar, draw a curved corner.
      const double top_corner = layout_data_->vertical_tabs_top_corner();
      if (top_corner < 0.0) {
@@ -12030,9 +12078,22 @@ index fd90fbd1dc..5e3088790b 100644
                : CustomCornersBackground::CornerType::kRoundedWithBackground;
 +#endif
        vertical_tabs_corners[CornerOrientation::kTopTrailing].radius =
-           base::ClampRound(vertical_tabs_background->default_radius() *
-                            -top_corner);
-@@ -1693,9 +1749,13 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+-          base::ClampRound(vertical_tabs_background->default_radius() *
+-                           -top_corner);
++          base::ClampRound(vertical_corner_radius * -top_corner);
+     }
+ 
+     // When the vertical tabs are expanded for hover, it may have a concave
+@@ -1682,7 +1747,7 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+       vertical_tabs_corners[CornerOrientation::kBottomTrailing].type =
+           CustomCornersBackground::CornerType::kRounded;
+       vertical_tabs_bottom_corner_size =
+-          base::ClampRound(vertical_tabs_background->default_radius() *
++          base::ClampRound(vertical_corner_radius *
+                            vertical_tabs_bottom_corner_amount);
+       vertical_tabs_corners[CornerOrientation::kBottomTrailing].radius =
+           vertical_tabs_bottom_corner_size;
+@@ -1693,9 +1758,13 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      // Apply shadow for expand-on-hover.
      auto* const shadow_frame =
          views().vertical_tab_strip_region_view->shadow_frame();
@@ -12048,7 +12109,7 @@ index fd90fbd1dc..5e3088790b 100644
        shadow_frame->SetShadowVisible(true);
      } else {
        shadow_frame->SetShadowVisible(false);
-@@ -1720,7 +1780,8 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1720,7 +1789,8 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
          (top_corner == 0.0 && !params.leading_exclusion.IsEmpty())) {
        vertical_tabs_outline.top = true;
      }
@@ -12058,7 +12119,7 @@ index fd90fbd1dc..5e3088790b 100644
        vertical_tabs_outline.bottom = true;
      }
      vertical_tabs_background->SetOutline(vertical_tabs_outline);
-@@ -1766,6 +1827,20 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1766,6 +1836,20 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
        }
      }
  
@@ -12079,6 +12140,48 @@ index fd90fbd1dc..5e3088790b 100644
      views().vertical_tab_strip_region_view->UpdatePanelClips();
  
    } else if (layout_data_->tab_strip_type == TabStripType::kHorizontal &&
+@@ -1886,6 +1970,21 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+       // happen.
+       break;
+   }
++#if BUILDFLAG(IS_OHOS)
++  if (layout_data_->tab_strip_type == TabStripType::kHorizontal) {
++    // Use the same rounded-rectangle radius as popup menus at the junction
++    // between the tab strip and toolbar. Keep the frame-colored backing.
++    const int radius = views::LayoutProvider::Get()->GetCornerRadiusMetric(
++        views::ShapeContextTokens::kMenuRadius);
++    for (auto orientation : {CornerOrientation::kTopLeading,
++                             CornerOrientation::kTopTrailing}) {
++      auto& corner = toolbar_corners[orientation];
++      if (corner.type != CustomCornersBackground::CornerType::kSquare) {
++        corner.radius = radius;
++      }
++    }
++  }
++#endif
+   toolbar_background->SetCorners(toolbar_corners);
+ 
+   auto* const top_container_background =
+@@ -2015,6 +2114,19 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+           main_background->GetWindowCorner(/*upper=*/false);
+     }
+ 
++#if BUILDFLAG(IS_OHOS)
++    if (layout_data_->tab_strip_type == TabStripType::kHorizontal) {
++      const int radius = views::LayoutProvider::Get()->GetCornerRadiusMetric(
++          views::ShapeContextTokens::kMenuRadius);
++      for (auto orientation : {CornerOrientation::kTopLeading,
++                               CornerOrientation::kTopTrailing}) {
++        auto& corner = main_background_corners[orientation];
++        if (corner.type != CustomCornersBackground::CornerType::kSquare) {
++          corner.radius = radius;
++        }
++      }
++    }
++#endif
+     main_background->SetCorners(main_background_corners);
+   }
+ }
 diff --git a/chrome/browser/ui/views/hats/BUILD.gn b/chrome/browser/ui/views/hats/BUILD.gn
 index 74add92a1f..cef977a865 100644
 --- a/chrome/browser/ui/views/hats/BUILD.gn
@@ -13102,10 +13205,10 @@ index 929df972ee..70b0b36d0b 100644
      const bool can_fullscreen = ExclusiveAccessManager::From(menu()->browser_)
 diff --git a/chrome/browser/ui/views/toolbar/history_bookmarks_bubble_view.cc b/chrome/browser/ui/views/toolbar/history_bookmarks_bubble_view.cc
 new file mode 100644
-index 0000000000..b204223fc9
+index 0000000000..2a2f260429
 --- /dev/null
 +++ b/chrome/browser/ui/views/toolbar/history_bookmarks_bubble_view.cc
-@@ -0,0 +1,800 @@
+@@ -0,0 +1,854 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -13114,6 +13217,7 @@ index 0000000000..b204223fc9
 +
 +#include <algorithm>
 +#include <memory>
++#include <optional>
 +#include <set>
 +#include <string>
 +#include <utility>
@@ -13132,9 +13236,12 @@ index 0000000000..b204223fc9
 +#include "chrome/browser/history/history_service_factory.h"
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/browser/ui/actions/chrome_action_id.h"
++#include "chrome/browser/ui/browser_element_identifiers.h"
++#include "chrome/browser/ui/interaction/browser_elements.h"
 +#include "chrome/browser/ui/color/chrome_color_id.h"
 +#include "chrome/browser/ui/layout_constants.h"
 +#include "chrome/browser/ui/views/chrome_layout_provider.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
 +#include "chrome/browser/ui/views/controls/rich_hover_button.h"
 +#include "chrome/browser/ui/browser_window.h"
 +#include "chrome/browser/ui/browser_commands.h"
@@ -13855,9 +13962,14 @@ index 0000000000..b204223fc9
 + public:
 +  HistoryBookmarksBubbleHost(views::BubbleAnchor anchor,
 +                            BrowserWindowInterface* browser,
-+                            BubbleType type)
++                            BubbleType type,
++                            std::optional<gfx::Rect> anchor_bounds = std::nullopt)
 +      : delegate_(std::make_unique<HistoryBookmarksBubbleView>(
 +            std::move(anchor), browser, type)) {
++    if (anchor_bounds) {
++      delegate_->set_parent_window(browser->GetWindow()->GetNativeWindow());
++      delegate_->SetAnchorRect(*anchor_bounds);
++    }
 +    widget_ = views::BubbleDialogDelegate::CreateBubble(
 +        delegate_.get(),
 +        base::BindOnce(&HistoryBookmarksBubbleHost::Close,
@@ -13906,12 +14018,57 @@ index 0000000000..b204223fc9
 +  (new HistoryBookmarksBubbleHost(std::move(anchor), browser, type))->Show();
 +  return true;
 +}
++
++bool ShowHistoryOrBookmarksBubbleFromOverflow(views::Widget* parent,
++                                              const gfx::Rect& anchor_bounds,
++                                              actions::ActionId action_id) {
++  BubbleType type;
++  if (action_id == kActionSidePanelShowBookmarks) {
++    type = BubbleType::kBookmarks;
++  } else if (action_id == kActionSidePanelShowHistory ||
++             action_id == kActionSidePanelShowHistoryCluster) {
++    type = BubbleType::kHistory;
++  } else {
++    return false;
++  }
++  if (!parent) {
++    return false;
++  }
++  BrowserView* browser_view = BrowserView::GetBrowserViewForNativeWindow(
++      parent->GetNativeWindow());
++  if (!browser_view) {
++    return false;
++  }
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](base::WeakPtr<BrowserWindowInterface> browser,
++             base::WeakPtr<views::Widget> parent, gfx::Rect bounds,
++             BubbleType type, actions::ActionId action_id) {
++            if (browser && parent && !parent->IsClosed()) {
++              // Resolve the visible overflow button after the menu closes so
++              // the popup follows its anchor if the browser window moves.
++              if (auto* anchor = BrowserElements::From(browser.get())->GetElement(
++                      kToolbarOverflowButtonElementId)) {
++                ShowHistoryOrBookmarksBubble(
++                    browser.get(), views::BubbleAnchor(anchor), action_id);
++                return;
++              }
++              (new HistoryBookmarksBubbleHost(views::BubbleAnchor(),
++                                               browser.get(), type, bounds))
++                  ->Show();
++            }
++          },
++          browser_view->browser()->GetWeakPtr(), parent->GetWeakPtr(),
++          anchor_bounds, type, action_id));
++  return true;
++}
 diff --git a/chrome/browser/ui/views/toolbar/history_bookmarks_bubble_view.h b/chrome/browser/ui/views/toolbar/history_bookmarks_bubble_view.h
 new file mode 100644
-index 0000000000..4b621d39f3
+index 0000000000..8ea073c53e
 --- /dev/null
 +++ b/chrome/browser/ui/views/toolbar/history_bookmarks_bubble_view.h
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,29 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -13923,6 +14080,9 @@ index 0000000000..4b621d39f3
 +#include "ui/views/bubble/bubble_anchor.h"
 +
 +class BrowserWindowInterface;
++namespace views {
++class Widget;
++}
 +
 +// Opens a compact native-style popup for the toolbar's History or Bookmarks
 +// action. Returns false when the action has no visible toolbar anchor, allowing
@@ -13931,7 +14091,89 @@ index 0000000000..4b621d39f3
 +                                  views::BubbleAnchor anchor,
 +                                  actions::ActionId action_id);
 +
++// Schedules the popup after the toolbar overflow menu releases capture. The
++// overflow button's screen bounds remain usable while its hidden items do not.
++bool ShowHistoryOrBookmarksBubbleFromOverflow(views::Widget* parent,
++                                              const gfx::Rect& anchor_bounds,
++                                              actions::ActionId action_id);
++
 +#endif  // CHROME_BROWSER_UI_VIEWS_TOOLBAR_HISTORY_BOOKMARKS_BUBBLE_VIEW_H_
+diff --git a/chrome/browser/ui/views/toolbar/overflow_menu.cc b/chrome/browser/ui/views/toolbar/overflow_menu.cc
+index 50cbbaf4d2..9f3a8098c2 100644
+--- a/chrome/browser/ui/views/toolbar/overflow_menu.cc
++++ b/chrome/browser/ui/views/toolbar/overflow_menu.cc
+@@ -9,6 +9,8 @@
+ #include <variant>
+ #include <vector>
+ 
++#include "base/metrics/user_metrics.h"
++#include "base/metrics/user_metrics_action.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+@@ -18,8 +20,10 @@
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "chrome/browser/ui/views/toolbar/history_bookmarks_bubble_view.h"
+ #include "chrome/browser/ui/views/toolbar/pinned_toolbar_button_status_indicator.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++#include "chrome/browser/ui/views/toolbar/toolbar_controller.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/omnibox/browser/vector_icons.h"
+ #include "components/vector_icons/vector_icons.h"
+@@ -391,6 +395,21 @@ bool OverflowMenu::IsCommandIdEnabled(int command_id) const {
+ 
+ void OverflowMenu::ExecuteCommand(int command_id, int event_flags) {
+   const auto& element_info = responsive_elements_.at(command_id);
++  if (const auto* action_id =
++          std::get_if<actions::ActionId>(&element_info.overflow_id);
++      action_id && ShowHistoryOrBookmarksBubbleFromOverflow(
++                       parent_widget_.get(), anchor_bounds_, *action_id)) {
++    // Only the responsive toolbar overflow uses the popup. Explicit app-menu
++    // side-panel commands continue to invoke their original actions.
++    const std::string action_name =
++        ToolbarController::GetActionNameFromElementIdentifier(*action_id);
++    if (!action_name.empty()) {
++      base::RecordAction(base::UserMetricsAction(
++          "ResponsiveToolbar.OverflowMenuItemActivated"));
++      base::RecordAction(base::UserMetricsAction(action_name.c_str()));
++    }
++    return;
++  }
+   delegate_->ExecuteCommand(element_info.overflow_id);
+ }
+ 
+@@ -527,6 +546,8 @@ void OverflowMenu::PopulateMenu(views::MenuItemView* parent) {
+ void OverflowMenu::ShowMenu(views::Widget* parent,
+                             views::MenuButtonController* button_controller,
+                             const gfx::Rect& bounds) {
++  parent_widget_ = parent ? parent->GetWeakPtr() : nullptr;
++  anchor_bounds_ = bounds;
+   auto root = std::make_unique<views::MenuItemView>(this);
+   root_menu_item_ = root.get();
+   PopulateMenu(root_menu_item_);
+diff --git a/chrome/browser/ui/views/toolbar/overflow_menu.h b/chrome/browser/ui/views/toolbar/overflow_menu.h
+index eaeff36294..18637c59e4 100644
+--- a/chrome/browser/ui/views/toolbar/overflow_menu.h
++++ b/chrome/browser/ui/views/toolbar/overflow_menu.h
+@@ -18,6 +18,7 @@
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ref.h"
++#include "base/memory/weak_ptr.h"
+ #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
+ #include "ui/actions/action_id.h"
+ #include "ui/base/interaction/element_identifier.h"
+@@ -232,6 +233,8 @@ class OverflowMenu : public views::MenuDelegate,
+   std::unique_ptr<views::MenuRunner> menu_runner_;
+   std::unique_ptr<ui::SimpleMenuModel> menu_model_;
+   raw_ptr<views::MenuItemView> root_menu_item_ = nullptr;
++  base::WeakPtr<views::Widget> parent_widget_;
++  gfx::Rect anchor_bounds_;
+ 
+   const raw_ref<Delegate> delegate_;
+   const raw_ptr<PinnedActionsInfo> pinned_actions_info_;
 diff --git a/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc b/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc
 index 3791059268..2fc17eb798 100644
 --- a/chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.cc
