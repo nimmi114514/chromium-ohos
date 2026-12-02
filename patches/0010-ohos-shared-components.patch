@@ -121352,6 +121352,24 @@ index 0e309e3b54..9da6b7af19 100644
    // Allows the embedder to handle incoming interface binding requests from
    // the browser process to any type of child process. This is called once
    // in each child process during that process's initialization.
+diff --git a/content/public/common/content_features.cc b/content/public/common/content_features.cc
+index e02ff7a929..c3664ebe2e 100644
+--- a/content/public/common/content_features.cc
++++ b/content/public/common/content_features.cc
+@@ -1634,9 +1634,11 @@ enum class VideoCaptureServiceConfiguration {
+ };
+ 
+ VideoCaptureServiceConfiguration GetVideoCaptureServiceConfiguration() {
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_OHOS)
++  // Open CameraKit sessions under the browser application's system camera
++  // permission and foreground lifecycle, as in the original OHOS port.
+   return VideoCaptureServiceConfiguration::kEnabledForBrowserProcess;
+-#elif BUILDFLAG(IS_IOS)
++#elif BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+   return VideoCaptureServiceConfiguration::kEnabledForBrowserProcess;
+ #else
+   return base::FeatureList::IsEnabled(
 diff --git a/content/public/common/content_features.h b/content/public/common/content_features.h
 index 40c122c296..491df43c25 100644
 --- a/content/public/common/content_features.h
@@ -141575,10 +141593,10 @@ index 9fcc870748..67a59d5c71 100644
    // multiplanar hardware buffers, such as those obtained from MediaCodec
    // or Camera2 via ImageReader.
 diff --git a/media/capture/BUILD.gn b/media/capture/BUILD.gn
-index 08002951f8..88e6b3d369 100644
+index 08002951f8..3f95efb44e 100644
 --- a/media/capture/BUILD.gn
 +++ b/media/capture/BUILD.gn
-@@ -181,6 +181,21 @@ component("capture_lib") {
+@@ -181,6 +181,26 @@ component("capture_lib") {
      "//ui/gfx/geometry",
    ]
  
@@ -141593,7 +141611,12 @@ index 08002951f8..88e6b3d369 100644
 +      "video/ohos/video_capture_common_ohos.cc",
 +      "video/ohos/video_capture_common_ohos.h",
 +    ]
-+    libs = [ "ohcamera" ]
++    libs = [
++      "image_receiver",
++      "native_buffer",
++      "ohcamera",
++      "ohimage",
++    ]
 +    deps += [ "//ohos/adapter:adapter" ]
 +  }
 +
@@ -141690,10 +141713,10 @@ index 920c9d3267..4ffb31c908 100644
          VideoCaptureApi::UNKNOWN;
 diff --git a/media/capture/video/ohos/ohos_capture_delegate.cc b/media/capture/video/ohos/ohos_capture_delegate.cc
 new file mode 100644
-index 0000000000..faa534a2c7
+index 0000000000..ad393e78e3
 --- /dev/null
 +++ b/media/capture/video/ohos/ohos_capture_delegate.cc
-@@ -0,0 +1,714 @@
+@@ -0,0 +1,927 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -141725,31 +141748,89 @@ index 0000000000..faa534a2c7
 +
 +#include "media/capture/video/ohos/ohos_capture_delegate.h"
 +
-+#include "base/logging.h"
-+
-+#include <cstddef>
++#include <algorithm>
 +#include <atomic>
++#include <map>
++#include <string>
++#include <utility>
 +#include <vector>
 +
 +#include "base/compiler_specific.h"
 +#include "base/containers/span.h"
-+#include "base/numerics/safe_conversions.h"
-+
-+#include <utility>
-+
 +#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/logging.h"
++#include "base/no_destructor.h"
++#include "base/numerics/safe_conversions.h"
++#include "base/synchronization/lock.h"
 +#include "base/task/single_thread_task_runner.h"
-+#include "build/build_config.h"
 +#include "media/capture/video/blob_utils.h"
-+#include "media/capture/video/ohos/ohos_capture_delegate.h"
-+#include "ohos/adapter/media_manager/media_adapter.h"
-+#include "third_party/libyuv/include/libyuv.h"
++#include "media/capture/video/ohos/video_capture_common_ohos.h"
++#include "multimedia/image_framework/image/image_native.h"
++#include "native_buffer/native_buffer.h"
 +#include "ui/display/screen.h"
-+#include "video_capture_common_ohos.h"
-+
-+#include "ohos/adapter/media_manager/media_adapter.h"
 +
 +namespace media {
++
++namespace {
++
++struct ImageReceiverCallbacks {
++  base::Lock lock;
++  std::map<OH_ImageReceiverNative*, base::RepeatingClosure> callbacks;
++};
++
++ImageReceiverCallbacks& GetImageReceiverCallbacks() {
++  static base::NoDestructor<ImageReceiverCallbacks> callbacks;
++  return *callbacks;
++}
++
++void OnReceiverImageAvailable(OH_ImageReceiverNative* receiver) {
++  auto& registry = GetImageReceiverCallbacks();
++  base::AutoLock lock(registry.lock);
++  if (auto it = registry.callbacks.find(receiver);
++      it != registry.callbacks.end()) {
++    it->second.Run();
++  }
++}
++
++size_t GetPlaneRowBytes(const OH_NativeBuffer_Plane& plane,
++                       uint32_t pixel_stride,
++                       uint32_t row_bytes) {
++  // Some OHOS allocators expose hStride and vStride in the opposite order
++  // from the NDK field descriptions. Identify the byte stride using the
++  // known pixel spacing of this plane and its minimum row length.
++  if (plane.columnStride == pixel_stride && plane.rowStride >= row_bytes) {
++    return plane.rowStride;
++  }
++  if (plane.rowStride == pixel_stride && plane.columnStride >= row_bytes) {
++    return plane.columnStride;
++  }
++  return 0;
++}
++
++bool CopyPlane(base::span<const uint8_t> source,
++               uint64_t offset,
++               size_t stride,
++               size_t row_bytes,
++               size_t rows,
++               base::span<uint8_t> destination) {
++  if (offset > source.size() || stride < row_bytes || rows == 0 ||
++      row_bytes == 0 || rows > destination.size() / row_bytes) {
++    return false;
++  }
++  source = source.subspan(static_cast<size_t>(offset));
++  if (source.size() < row_bytes ||
++      (source.size() - row_bytes) / stride < rows - 1) {
++    return false;
++  }
++  for (size_t row = 0; row < rows; ++row) {
++    destination.subspan(row * row_bytes, row_bytes)
++        .copy_from(source.subspan(row * stride, row_bytes));
++  }
++  return true;
++}
++
++}  // namespace
 +
 +const int32_t ROTATION_90 = 90;
 +const int32_t ROTATION_FULL = 360;
@@ -141776,42 +141857,12 @@ index 0000000000..faa534a2c7
 +                  FROM_HERE, "Failed to start OHOS camera");
 +    return;
 +  }
-+  auto& media_adapter_instance = ohos::adapter::MediaAdapter::GetInstance();
-+  auto frame_pending = std::make_shared<std::atomic<bool>>(false);
-+  media_adapter_instance.RegisterBufferAvailableCallback(
-+      [task_runner = capture_task_runner_, weak = weak_factory_.GetWeakPtr(),
-+       frame_pending](uint8_t* data, size_t size) {
-+        if (!data || size == 0 || size > 64 * 1024 * 1024 ||
-+            frame_pending->exchange(true)) {
-+          return;
-+        }
-+        // The ImageReceiver owns this memory and releases it after this
-+        // callback. Copy one frame before posting to the capture sequence.
-+        auto source = UNSAFE_BUFFERS(base::span(data, size));
-+        std::vector<uint8_t> frame(source.begin(), source.end());
-+        const bool posted = task_runner->PostTask(
-+            FROM_HERE,
-+            base::BindOnce(
-+                [](base::WeakPtr<OHOSCaptureDelegate> delegate,
-+                   std::shared_ptr<std::atomic<bool>> pending,
-+                   std::vector<uint8_t> bytes) {
-+                  if (delegate) {
-+                    delegate->OnBufferAvailable(bytes.data(), bytes.size());
-+                  }
-+                  pending->store(false);
-+                },
-+                weak, frame_pending, std::move(frame)));
-+        if (!posted) {
-+          frame_pending->store(false);
-+        }
-+      });
 +  client_->OnStarted();
 +}
 +
 +void OHOSCaptureDelegate::StopAndDeAllocate() {
 +  DCHECK(capture_task_runner_->BelongsToCurrentThread());
 +
-+  ohos::adapter::MediaAdapter::GetInstance().RegisterBufferAvailableCallback({});
 +  weak_factory_.InvalidateWeakPtrs();
 +  StopStream();
 +  // At this point we can close the device.
@@ -142103,7 +142154,122 @@ index 0000000000..faa534a2c7
 +  return (rotation + ROTATION_FULL) % ROTATION_FULL;
 +}
 +
-+void OHOSCaptureDelegate::OnBufferAvailable(uint8_t* data, size_t data_size) {
++void OHOSCaptureDelegate::OnImageAvailable() {
++  DCHECK(capture_task_runner_->BelongsToCurrentThread());
++  OH_ImageNative* raw_image = nullptr;
++  if (!is_capturing_ || OH_ImageReceiverNative_ReadLatestImage(
++                            image_receiver_, &raw_image) != IMAGE_SUCCESS ||
++      !raw_image) {
++    return;
++  }
++  std::unique_ptr<OH_ImageNative, decltype(&OH_ImageNative_Release)> image(
++      raw_image, &OH_ImageNative_Release);
++  OH_ImageBufferData buffer = {};
++  constexpr size_t kMaxFrameBytes = 64 * 1024 * 1024;
++  if (OH_ImageNative_GetBufferData(image.get(), &buffer) != IMAGE_SUCCESS ||
++      !buffer.nativeBuffer || buffer.bufferSize == 0 ||
++      buffer.bufferSize > kMaxFrameBytes) {
++    LOG_IF(WARNING, !std::exchange(reported_frame_error_, true))
++        << "Invalid OHOS camera image buffer";
++    return;
++  }
++
++  OH_NativeBuffer_Config config = {};
++  OH_NativeBuffer_GetConfig(buffer.nativeBuffer, &config);
++  const int width = capture_format_.frame_size.width();
++  const int height = capture_format_.frame_size.height();
++  if (width <= 0 || height <= 0 ||
++      (capture_format_.pixel_format != PIXEL_FORMAT_MJPEG &&
++       (width > config.width || height > config.height))) {
++    return;
++  }
++
++  const bool yuv = config.format == NATIVEBUFFER_PIXEL_FMT_YCBCR_420_SP ||
++                   config.format == NATIVEBUFFER_PIXEL_FMT_YCRCB_420_SP;
++  void* address = nullptr;
++  OH_NativeBuffer_Planes planes = {};
++  const int map_result =
++      yuv ? OH_NativeBuffer_MapPlanes(buffer.nativeBuffer, &address, &planes)
++          : OH_NativeBuffer_Map(buffer.nativeBuffer, &address);
++  if (map_result != 0) {
++    LOG_IF(WARNING, !std::exchange(reported_frame_error_, true))
++        << "Failed to map OHOS camera image: " << map_result;
++    return;
++  }
++  base::ScopedClosureRunner unmap(base::BindOnce(
++      [](OH_NativeBuffer* mapped) { OH_NativeBuffer_Unmap(mapped); },
++      buffer.nativeBuffer));
++  if (!address) {
++    return;
++  }
++  const auto bytes = UNSAFE_BUFFERS(base::span(
++      static_cast<const uint8_t*>(address), buffer.bufferSize));
++
++  if (capture_format_.pixel_format == PIXEL_FORMAT_MJPEG && bytes.size() >= 2 &&
++      bytes[0] == 0xff && bytes[1] == 0xd8) {
++    DeliverFrame(bytes, capture_format_);
++    return;
++  }
++
++  VideoCaptureFormat format = capture_format_;
++  const size_t area = static_cast<size_t>(width) * height;
++  std::vector<uint8_t> packed;
++  if (yuv && !(width & 1) && !(height & 1) && planes.planeCount >= 2 &&
++      area <= kMaxFrameBytes / 2) {
++    // The allocator may expose interleaved chroma as two views one byte apart.
++    const auto& luma = planes.planes[0];
++    const auto& chroma = planes.planes[1];
++    uint64_t chroma_offset = chroma.offset;
++    if (planes.planeCount == 3) {
++      chroma_offset = std::min(chroma_offset, planes.planes[2].offset);
++    }
++    const size_t luma_stride = GetPlaneRowBytes(luma, 1, width);
++    size_t chroma_stride = GetPlaneRowBytes(chroma, 2, width);
++    if (planes.planeCount == 3) {
++      const auto& other = planes.planes[2];
++      if (std::max(chroma.offset, other.offset) - chroma_offset > 1 ||
++          GetPlaneRowBytes(other, 2, width) != chroma_stride) {
++        chroma_stride = 0;
++      }
++    }
++    packed.resize(area + area / 2);
++    base::span<uint8_t> output(packed);
++    if (!CopyPlane(bytes, luma.offset, luma_stride, width, height,
++                   output.first(area)) ||
++        !CopyPlane(bytes, chroma_offset, chroma_stride, width, height / 2,
++                   output.subspan(area))) {
++      LOG_IF(WARNING, !std::exchange(reported_frame_error_, true))
++          << "Invalid OHOS camera YUV plane layout: " << width << "x" << height
++          << ", buffer size=" << bytes.size() << ", Y=" << luma.offset << "/"
++          << luma.rowStride << "/" << luma.columnStride << ", UV="
++          << chroma_offset << "/" << chroma.rowStride << "/"
++          << chroma.columnStride << ", planes=" << planes.planeCount;
++      return;
++    }
++    format.pixel_format = config.format == NATIVEBUFFER_PIXEL_FMT_YCBCR_420_SP
++                              ? PIXEL_FORMAT_NV12
++                              : PIXEL_FORMAT_NV21;
++  } else if (config.format == NATIVEBUFFER_PIXEL_FMT_RGBA_8888 &&
++             config.stride > 0 && area <= kMaxFrameBytes / 4) {
++    packed.resize(area * 4);
++    if (!CopyPlane(bytes, 0, config.stride, static_cast<size_t>(width) * 4,
++                   height, base::span<uint8_t>(packed))) {
++      return;
++    }
++    format.pixel_format = PIXEL_FORMAT_ABGR;
++  } else {
++    LOG_IF(WARNING, !std::exchange(reported_frame_error_, true))
++        << "Unsupported OHOS camera buffer layout: format=" << config.format
++        << ", planes=" << planes.planeCount;
++    return;
++  }
++  unmap.RunAndReset();
++  image.reset();
++  DeliverFrame(packed, format);
++}
++
++void OHOSCaptureDelegate::DeliverFrame(base::span<const uint8_t> data,
++                                       const VideoCaptureFormat& format) {
 +  DCHECK(capture_task_runner_->BelongsToCurrentThread());
 +  const base::TimeTicks now = base::TimeTicks::Now();
 +  int32_t rotation = GetRetation();
@@ -142115,10 +142281,9 @@ index 0000000000..faa534a2c7
 +    first_ref_time_ = now;
 +  }
 +  if (client_ != nullptr) {
-+    client_->OnIncomingCapturedData(
-+        UNSAFE_BUFFERS(base::span(data, data_size)), capture_format_,
-+        gfx::ColorSpace(), rotation, false, now,
-+        now - first_ref_time_, std::nullopt, std::nullopt);
++    client_->OnIncomingCapturedData(data, format, gfx::ColorSpace(), rotation,
++                                    false, now, now - first_ref_time_,
++                                    std::nullopt, std::nullopt);
 +
 +    while (!take_photo_callbacks_.empty()) {
 +      VideoCaptureDevice::TakePhotoCallback cb =
@@ -142126,7 +142291,8 @@ index 0000000000..faa534a2c7
 +      take_photo_callbacks_.pop();
 +
 +      mojom::BlobPtr blob = RotateAndBlobify(
-+          data, base::checked_cast<uint32_t>(data_size), capture_format_, rotation);
++          data.data(), base::checked_cast<uint32_t>(data.size()), format,
++          rotation);
 +      std::move(cb).Run(std::move(blob));
 +    }
 +  } else {
@@ -142197,6 +142363,71 @@ index 0000000000..faa534a2c7
 +  return &previewOutputListener;
 +}
 +
++bool OHOSCaptureDelegate::InitImageReceiver(const Camera_Profile& profile,
++                                             uint64_t& surface_id) {
++  OH_ImageReceiverOptions* raw_options = nullptr;
++  if (OH_ImageReceiverOptions_Create(&raw_options) != IMAGE_SUCCESS) {
++    return false;
++  }
++  std::unique_ptr<OH_ImageReceiverOptions,
++                  decltype(&OH_ImageReceiverOptions_Release)>
++      options(raw_options, &OH_ImageReceiverOptions_Release);
++  if (OH_ImageReceiverOptions_SetSize(
++          options.get(), {profile.size.width, profile.size.height}) !=
++          IMAGE_SUCCESS ||
++      OH_ImageReceiverOptions_SetCapacity(options.get(), 4) != IMAGE_SUCCESS ||
++      OH_ImageReceiverNative_Create(options.get(), &image_receiver_) !=
++          IMAGE_SUCCESS ||
++      OH_ImageReceiverNative_GetReceivingSurfaceId(image_receiver_,
++                                                   &surface_id) != IMAGE_SUCCESS) {
++    return false;
++  }
++
++  auto pending = std::make_shared<std::atomic<bool>>(false);
++  {
++    auto& registry = GetImageReceiverCallbacks();
++    base::AutoLock lock(registry.lock);
++    registry.callbacks.emplace(
++        image_receiver_, base::BindRepeating(
++            [](scoped_refptr<base::SingleThreadTaskRunner> runner,
++               base::WeakPtr<OHOSCaptureDelegate> delegate,
++               const std::shared_ptr<std::atomic<bool>>& pending) {
++              if (pending->exchange(true)) {
++                return;
++              }
++              if (!runner->PostTask(
++                      FROM_HERE, base::BindOnce(
++                                     [](base::WeakPtr<OHOSCaptureDelegate> self,
++                                        std::shared_ptr<std::atomic<bool>> flag) {
++                                       flag->store(false);
++                                       if (self) {
++                                         self->OnImageAvailable();
++                                       }
++                                     },
++                                     delegate, pending))) {
++                pending->store(false);
++              }
++            },
++            capture_task_runner_, weak_factory_.GetWeakPtr(), pending));
++  }
++  return OH_ImageReceiverNative_On(image_receiver_, OnReceiverImageAvailable) ==
++         IMAGE_SUCCESS;
++}
++
++void OHOSCaptureDelegate::ReleaseImageReceiver() {
++  if (!image_receiver_) {
++    return;
++  }
++  {
++    auto& registry = GetImageReceiverCallbacks();
++    base::AutoLock lock(registry.lock);
++    registry.callbacks.erase(image_receiver_);
++  }
++  OH_ImageReceiverNative_Off(image_receiver_);
++  OH_ImageReceiverNative_Release(image_receiver_);
++  image_receiver_ = nullptr;
++}
++
 +Camera_ErrorCode OHOSCaptureDelegate::InitPreviewOutput(uint32_t index) {
 +  Camera_ErrorCode ret = CAMERA_SERVICE_FATAL_ERROR;
 +
@@ -142206,10 +142437,15 @@ index 0000000000..faa534a2c7
 +  }
 +
 +  if (preview_output_ == nullptr) {
-+    std::string surfaceId = ohos::adapter::MediaAdapter::GetPreviewSurfaceId();
++    const Camera_Profile* profile = camera_output_capability_->previewProfiles[index];
++    uint64_t surface_id = 0;
++    if (!InitImageReceiver(*profile, surface_id)) {
++      LOG(ERROR) << "Failed to create the camera ImageReceiver";
++      return CAMERA_SERVICE_FATAL_ERROR;
++    }
 +    ret = OH_CameraManager_CreatePreviewOutput(
-+        camera_manager_, camera_output_capability_->previewProfiles[index],
-+        surfaceId.c_str(), &preview_output_);
++        camera_manager_, profile, std::to_string(surface_id).c_str(),
++        &preview_output_);
 +    if (ret != CAMERA_OK) {
 +      LOG(ERROR) << "OH_CameraManager_CreatePreviewOutput failed, ErrorCode:"
 +                 << ret;
@@ -142315,7 +142551,6 @@ index 0000000000..faa534a2c7
 +    return false;
 +  }
 +
-+  ohos::adapter::MediaAdapter::InitImageReceiver();
 +  is_capturing_ = true;
 +  return true;
 +}
@@ -142350,6 +142585,7 @@ index 0000000000..faa534a2c7
 +  DCHECK(capture_task_runner_->BelongsToCurrentThread());
 +  ReleaseSession();
 +  ReleaseSessionResource();
++  ReleaseImageReceiver();
 +  is_capturing_ = false;
 +
 +  if (cameras_ != nullptr) {
@@ -142410,10 +142646,10 @@ index 0000000000..faa534a2c7
 +}  // namespace media
 diff --git a/media/capture/video/ohos/ohos_capture_delegate.h b/media/capture/video/ohos/ohos_capture_delegate.h
 new file mode 100644
-index 0000000000..74aa83bb38
+index 0000000000..74c51c5083
 --- /dev/null
 +++ b/media/capture/video/ohos/ohos_capture_delegate.h
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,123 @@
 +// Copyright (c) 2024 Huawei Device Co., Ltd. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -142422,12 +142658,13 @@ index 0000000000..74aa83bb38
 +#define OHOS_CAPTURE_DELEGATE_H_
 +
 +#include "base/containers/queue.h"
++#include "base/containers/span.h"
 +#include "base/threading/thread.h"
 +#include "media/capture/mojom/image_capture_types.h"
 +#include "media/capture/video/video_capture_device.h"
 +#include "media/capture/video_capture_types.h"
-+#include "ohos/adapter/media_manager/media_adapter.h"
 +
++#include "multimedia/image_framework/image/image_receiver_native.h"
 +#include "ohcamera/camera.h"
 +#include "ohcamera/camera_device.h"
 +#include "ohcamera/camera_input.h"
@@ -142468,8 +142705,6 @@ index 0000000000..74aa83bb38
 +  void MaybeSuspend();
 +  void Resume();
 +
-+  void OnBufferAvailable(uint8_t* data, size_t data_size);
-+
 +  void SetRotation(int rotation);
 +
 +  base::WeakPtr<OHOSCaptureDelegate> GetWeakPtr();
@@ -142479,6 +142714,11 @@ index 0000000000..74aa83bb38
 + private:
 +  bool StartStream();
 +  bool StopStream();
++  bool InitImageReceiver(const Camera_Profile& profile, uint64_t& surface_id);
++  void ReleaseImageReceiver();
++  void OnImageAvailable();
++  void DeliverFrame(base::span<const uint8_t> data,
++                    const VideoCaptureFormat& format);
 +
 +  Camera_ErrorCode InitCameraInput(uint32_t index);
 +  Camera_ErrorCode InitPreviewOutput(uint32_t index);
@@ -142509,6 +142749,7 @@ index 0000000000..74aa83bb38
 +  base::queue<VideoCaptureDevice::TakePhotoCallback> take_photo_callbacks_;
 +
 +  bool is_capturing_;
++  bool reported_frame_error_ = false;
 +
 +  base::TimeTicks first_ref_time_;
 +
@@ -142523,6 +142764,7 @@ index 0000000000..74aa83bb38
 +  RAW_PTR_EXCLUSION Camera_Device* cameras_ = nullptr;
 +  RAW_PTR_EXCLUSION Camera_Input* camera_input_ = nullptr;
 +  RAW_PTR_EXCLUSION Camera_PreviewOutput* preview_output_ = nullptr;
++  RAW_PTR_EXCLUSION OH_ImageReceiverNative* image_receiver_ = nullptr;
 +  uint32_t camera_size_ = 0;
 +
 +  base::WeakPtrFactory<OHOSCaptureDelegate> weak_factory_{this};

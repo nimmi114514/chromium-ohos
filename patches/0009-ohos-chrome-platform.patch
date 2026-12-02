@@ -4725,7 +4725,7 @@ index 4ac1b2a031..2757a43402 100644
    }
  
 diff --git a/chrome/browser/media/webrtc/BUILD.gn b/chrome/browser/media/webrtc/BUILD.gn
-index 7e90d3b787..3963171d1d 100644
+index 7e90d3b787..8b00743e17 100644
 --- a/chrome/browser/media/webrtc/BUILD.gn
 +++ b/chrome/browser/media/webrtc/BUILD.gn
 @@ -2,7 +2,7 @@
@@ -4737,7 +4737,18 @@ index 7e90d3b787..3963171d1d 100644
  
  import("//build/config/ozone.gni")
  import("//build/config/ui.gni")
-@@ -302,7 +302,7 @@ source_set("webrtc") {
+@@ -198,6 +198,10 @@ source_set("webrtc") {
+     "//ui/snapshot",
+   ]
+ 
++  if (is_ohos) {
++    deps += [ "//ohos/adapter:adapter" ]
++  }
++
+   if (enterprise_screenshot_protection) {
+     sources += [
+       "data_protection_tab_capture_handler.cc",
+@@ -302,7 +306,7 @@ source_set("webrtc") {
      deps += [ "//components/remote_cocoa/browser" ]
    }
  
@@ -4778,6 +4789,67 @@ index 4a8d0405a7..6d72e763f0 100644
    media_access_handlers_.push_back(
        std::make_unique<DisplayMediaAccessHandler>());
  #endif
+diff --git a/chrome/browser/media/webrtc/permission_bubble_media_access_handler.cc b/chrome/browser/media/webrtc/permission_bubble_media_access_handler.cc
+index 78ffbc57b2..ea0c3ac089 100644
+--- a/chrome/browser/media/webrtc/permission_bubble_media_access_handler.cc
++++ b/chrome/browser/media/webrtc/permission_bubble_media_access_handler.cc
+@@ -40,6 +40,11 @@
+ #include "chrome/browser/permissions/system/system_media_capture_permissions_mac.h"
+ #endif
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "base/task/thread_pool.h"
++#include "ohos/adapter/permission_manager/permission_manager_adapter.h"
++#endif
++
+ using content::BrowserThread;
+ 
+ using MediaResponseCallback =
+@@ -333,6 +338,44 @@ void PermissionBubbleMediaAccessHandler::OnMediaStreamRequestResponse(
+              ->GetMediaStreamCaptureIndicator()
+              ->RegisterMediaStream(web_contents, devices);
+   }
++#if BUILDFLAG(IS_OHOS)
++  if (result == blink::mojom::MediaStreamRequestResult::OK &&
++      devices.video_device.has_value() &&
++      devices.video_device->type ==
++          blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE) {
++    // Site approval and the application's system camera permission are
++    // separate. Check the latter before releasing any queued capture request.
++    using ohos::adapter::permission::OHOSPermissionType;
++    using ohos::adapter::permission::PermissionManagerAdapter;
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++        base::BindOnce(&PermissionManagerAdapter::CheckAndRequestPermission,
++                       OHOSPermissionType::CAMERA),
++        base::BindOnce(
++            [](base::WeakPtr<PermissionBubbleMediaAccessHandler> handler,
++               base::WeakPtr<content::WebContents> contents, int64_t request_id,
++               blink::mojom::StreamDevicesSetPtr streams,
++               std::unique_ptr<content::MediaStreamUI> ui, bool granted) {
++              if (!handler || !contents) {
++                return;
++              }
++              if (granted) {
++                handler->OnAccessRequestResponse(
++                    contents.get(), request_id, *streams,
++                    blink::mojom::MediaStreamRequestResult::OK, std::move(ui));
++              } else {
++                handler->OnAccessRequestResponse(
++                    contents.get(), request_id, blink::mojom::StreamDevicesSet(),
++                    blink::mojom::MediaStreamRequestResult::
++                        PERMISSION_DENIED_BY_SYSTEM,
++                    nullptr);
++              }
++            },
++            weak_factory_.GetWeakPtr(), web_contents->GetWeakPtr(), request_id,
++            stream_devices_set.Clone(), std::move(ui)));
++    return;
++  }
++#endif
+   OnAccessRequestResponse(web_contents, request_id, stream_devices_set, result,
+                           std::move(ui));
+ }
 diff --git a/chrome/browser/media/webrtc/webrtc_log_uploader.cc b/chrome/browser/media/webrtc/webrtc_log_uploader.cc
 index a6887b09db..18ab0476ee 100644
 --- a/chrome/browser/media/webrtc/webrtc_log_uploader.cc
