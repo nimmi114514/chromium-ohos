@@ -5496,6 +5496,31 @@ index 5e4f084002..4dfda3f0d4 100644
  
  source_set("optimization_guide") {
    sources = [
+diff --git a/chrome/browser/optimization_guide/optimization_guide_keyed_service.cc b/chrome/browser/optimization_guide/optimization_guide_keyed_service.cc
+index 575ec1d475..442ac16fd9 100644
+--- a/chrome/browser/optimization_guide/optimization_guide_keyed_service.cc
++++ b/chrome/browser/optimization_guide/optimization_guide_keyed_service.cc
+@@ -472,6 +472,20 @@ OptimizationGuideKeyedService::CanApplyOptimization(
+                     optimization_guide::GetStringNameForOptimizationType(
+                         optimization_type)}),
+       optimization_type_decision);
++#if BUILDFLAG(IS_OHOS)
++  // History clustering uses a blocklist. OHOS can run without the Chrome
++  // hints component, so a missing hint must not suppress local grouping.
++  // Keep honoring explicit exclusions and filters that are still loading.
++  using optimization_guide::OptimizationTypeDecision;
++  const bool no_hint_available =
++      optimization_type_decision == OptimizationTypeDecision::kNoHintAvailable ||
++      optimization_type_decision ==
++          OptimizationTypeDecision::kHintFetchStartedButNotAvailableInTime;
++  if (optimization_type == optimization_guide::proto::HISTORY_CLUSTERS &&
++      no_hint_available) {
++    return optimization_guide::OptimizationGuideDecision::kTrue;
++  }
++#endif
+   return optimization_guide::ChromeHintsManager::
+       GetOptimizationGuideDecisionFromOptimizationTypeDecision(
+           optimization_type_decision);
 diff --git a/chrome/browser/password_manager/chrome_password_manager_client.cc b/chrome/browser/password_manager/chrome_password_manager_client.cc
 index 94984d02f9..f297039c21 100644
 --- a/chrome/browser/password_manager/chrome_password_manager_client.cc
