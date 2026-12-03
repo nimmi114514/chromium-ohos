@@ -3718,6 +3718,210 @@ index 7709b2cda6..a7946d14da 100644
  
  source_set("hid") {
    public = [
+diff --git a/chrome/browser/history/history_tab_helper.cc b/chrome/browser/history/history_tab_helper.cc
+index 1392d581d8..29c331614a 100644
+--- a/chrome/browser/history/history_tab_helper.cc
++++ b/chrome/browser/history/history_tab_helper.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <optional>
+ #include <string>
++#include <utility>
+ 
+ #include "base/metrics/histogram_macros.h"
+ #include "build/build_config.h"
+@@ -37,6 +38,12 @@
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/window_open_disposition.h"
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "content/public/browser/global_routing_id.h"
++#include "content/public/browser/navigation_handle_user_data.h"
++#include "url/origin.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/jni_string.h"
+ #include "chrome/browser/android/background_tab_manager.h"
+@@ -127,6 +134,27 @@ std::optional<history::Opener> GetHistoryOpenerFromWeakWebContents(
+   return GetHistoryOpenerFromWebContents(weak_web_contents.get());
+ }
+ 
++#if BUILDFLAG(IS_OHOS)
++class HistoryLinkSource
++    : public content::NavigationHandleUserData<HistoryLinkSource> {
++ public:
++  ~HistoryLinkSource() override = default;
++
++  const history::Opener& opener() const { return opener_; }
++
++ private:
++  friend NavigationHandleUserData;
++
++  HistoryLinkSource(content::NavigationHandle&, history::Opener opener)
++      : opener_(std::move(opener)) {}
++
++  history::Opener opener_;
++  NAVIGATION_HANDLE_USER_DATA_KEY_DECL();
++};
++
++NAVIGATION_HANDLE_USER_DATA_KEY_IMPL(HistoryLinkSource);
++#endif
++
+ // Returns the TaskId associated with an active actor task on the given
+ // `web_contents` or from `chrome_ui_data`.
+ //
+@@ -442,6 +470,17 @@ history::HistoryAddPageArgs HistoryTabHelper::CreateHistoryAddPageArgs(
+   // TODO(crbug.com/434976953): Move TaskId to be accessible by
+   // HistoryAddPageArgs, so we can pass actor_task_id() directly without getting
+   // int32 value.
++  std::optional<history::Opener> history_opener = opener;
++#if BUILDFLAG(IS_OHOS)
++  // A new tab can lack an opener while its initial navigation still carries a
++  // verified source frame. Use the captured relationship for history only.
++  if (!history_opener) {
++    if (const auto* source =
++            HistoryLinkSource::GetForNavigationHandle(*navigation_handle)) {
++      history_opener = source->opener();
++    }
++  }
++#endif
+   history::HistoryAddPageArgs add_page_args(
+       navigation_handle->GetURL(), timestamp,
+       history::ContextIDForWebContents(web_contents()), nav_entry_id,
+@@ -450,7 +489,7 @@ history::HistoryAddPageArgs HistoryTabHelper::CreateHistoryAddPageArgs(
+       actor_task_id ? history::SOURCE_ACTOR : history::SOURCE_BROWSED,
+       response_code_category, navigation_handle->DidReplaceEntry(),
+       should_consider_for_ntp_most_visited, visit_context_ephemerality, title,
+-      top_level_url, frame_url, opener,
++      top_level_url, frame_url, std::move(history_opener),
+       chrome_ui_data == nullptr ? std::nullopt : chrome_ui_data->bookmark_id(),
+       app_id_, std::move(context_annotations),
+       actor_task_id ? std::make_optional(actor_task_id.value()) : std::nullopt);
+@@ -494,6 +533,44 @@ void HistoryTabHelper::OnPasswordStateUpdated(
+   }
+ }
+ 
++#if BUILDFLAG(IS_OHOS)
++void HistoryTabHelper::DidStartNavigation(
++    content::NavigationHandle* navigation_handle) {
++  if (opener_web_contents_ || !navigation_handle->IsInPrimaryMainFrame() ||
++      !web_contents()->GetController().IsInitialBlankNavigation() ||
++      !navigation_handle->IsRendererInitiated() ||
++      !navigation_handle->HasUserGesture() ||
++      !ui::PageTransitionCoreTypeIs(navigation_handle->GetPageTransition(),
++                                   ui::PAGE_TRANSITION_LINK)) {
++    return;
++  }
++
++  const auto& frame_token = navigation_handle->GetInitiatorFrameToken();
++  const GURL& referrer = navigation_handle->GetReferrer().url;
++  if (!frame_token || !referrer.SchemeIsHTTPOrHTTPS()) {
++    return;
++  }
++
++  auto* frame = content::RenderFrameHost::FromFrameToken(
++      {navigation_handle->GetInitiatorProcessId(), *frame_token});
++  if (!frame || !frame->IsInPrimaryMainFrame() ||
++      frame->GetLastCommittedOrigin() != url::Origin::Create(referrer)) {
++    return;
++  }
++
++  auto* source = WebContents::FromRenderFrameHost(frame);
++  if (!source || source == web_contents() ||
++      source->GetBrowserContext() != web_contents()->GetBrowserContext()) {
++    return;
++  }
++
++  if (auto opener = GetHistoryOpenerFromWebContents(source)) {
++    HistoryLinkSource::CreateForNavigationHandle(*navigation_handle,
++                                                 std::move(*opener));
++  }
++}
++#endif
++
+ void HistoryTabHelper::DidFinishNavigation(
+     content::NavigationHandle* navigation_handle) {
+   if (!navigation_handle->HasCommitted()) {
+diff --git a/chrome/browser/history/history_tab_helper.h b/chrome/browser/history/history_tab_helper.h
+index aed6337c7d..a9582a1062 100644
+--- a/chrome/browser/history/history_tab_helper.h
++++ b/chrome/browser/history/history_tab_helper.h
+@@ -80,6 +80,10 @@ class HistoryTabHelper
+                            CreateAddPageArgsHasLiveOriginalOpenerChain);
+   FRIEND_TEST_ALL_PREFIXES(HistoryTabHelperTest,
+                            CreateAddPageArgsHasOpenerWebContentsNotFirstPage);
++#if BUILDFLAG(IS_OHOS)
++  FRIEND_TEST_ALL_PREFIXES(HistoryTabHelperTest,
++                           HistoryOnlySourceForInitialCrossOriginLink);
++#endif
+ 
+   // Updates history with the specified navigation. This is called by
+   // DidFinishNavigation to update history state.
+@@ -87,6 +91,10 @@ class HistoryTabHelper
+       const history::HistoryAddPageArgs& add_page_args);
+ 
+   // content::WebContentsObserver implementation.
++#if BUILDFLAG(IS_OHOS)
++  void DidStartNavigation(
++      content::NavigationHandle* navigation_handle) override;
++#endif
+   void DidFinishNavigation(
+       content::NavigationHandle* navigation_handle) override;
+   void DidFinishLoad(content::RenderFrameHost* render_frame_host,
+diff --git a/chrome/browser/history/history_tab_helper_unittest.cc b/chrome/browser/history/history_tab_helper_unittest.cc
+index 28db030877..e5cee21f7c 100644
+--- a/chrome/browser/history/history_tab_helper_unittest.cc
++++ b/chrome/browser/history/history_tab_helper_unittest.cc
+@@ -45,6 +45,11 @@
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/window_open_disposition.h"
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/feed/feed_service_factory.h"
+ #include "components/feed/core/v2/public/feed_service.h"  // nogncheck crbug.com/40147906
+@@ -513,6 +518,36 @@ TEST_F(HistoryTabHelperTest, CreateAddPageArgsHasOpenerWebContentsFirstPage) {
+   EXPECT_EQ(args.top_level_url.value(), args.opener->url);
+ }
+ 
++#if BUILDFLAG(IS_OHOS)
++TEST_F(HistoryTabHelperTest, HistoryOnlySourceForInitialCrossOriginLink) {
++  const GURL search_page("https://search.example.test/search?q=test");
++  const GURL result_page("https://result.example.test/article");
++  auto source_contents = CreateTestWebContents();
++  content::WebContentsTester::For(source_contents.get())
++      ->NavigateAndCommit(search_page);
++  auto* source_frame = source_contents->GetPrimaryMainFrame();
++
++  NiceMock<content::MockNavigationHandle> navigation(result_page, main_rfh());
++  navigation.set_is_renderer_initiated(true);
++  navigation.set_page_transition(ui::PAGE_TRANSITION_LINK);
++  navigation.set_initiator_frame_token(&source_frame->GetFrameToken());
++  navigation.set_initiator_process_id(source_frame->GetProcess()->GetID());
++  auto referrer = blink::mojom::Referrer::New();
++  referrer->url = GURL("https://search.example.test/");
++  navigation.SetReferrer(std::move(referrer));
++  ON_CALL(navigation, HasUserGesture()).WillByDefault(testing::Return(true));
++
++  history_tab_helper()->DidStartNavigation(&navigation);
++  auto args = history_tab_helper()->CreateHistoryAddPageArgs(
++      result_page, base::Time::Now(), 1, &navigation);
++
++  ASSERT_TRUE(args.opener);
++  EXPECT_EQ(args.opener->url, search_page);
++  EXPECT_EQ(args.referrer, GURL("https://search.example.test/"));
++  EXPECT_TRUE(!args.top_level_url || args.top_level_url->is_empty());
++}
++#endif
++
+ TEST_F(HistoryTabHelperTest, CreateAddPageArgsHasLiveOriginalOpenerChain) {
+   // Prepare the original opener WebContents that will serve as the root of the
+   // live original opener chain.
 diff --git a/chrome/browser/icon_loader.h b/chrome/browser/icon_loader.h
 index 2b7066b6b3..f8bf865726 100644
 --- a/chrome/browser/icon_loader.h

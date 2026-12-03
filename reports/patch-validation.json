@@ -47,13 +47,13 @@
     },
     {
       "name": "0009-ohos-chrome-platform.patch",
-      "files": 443,
-      "sha256": "da05d77750f301ed020bc8e69f1a29e0ea194743c8ebd60a2b4e1af74d0ee997"
+      "files": 446,
+      "sha256": "b7c3c3d7355261142588316ec67a96ad74622f63fcae0b30eec03a86c05ab0b3"
     },
     {
       "name": "0010-ohos-shared-components.patch",
-      "files": 711,
-      "sha256": "baae668565cd8892ae5a6f31704bf484651acf49f3e2b5d2b3700a6f5b1f9028"
+      "files": 708,
+      "sha256": "f6476ae233395cad3a311286fc57f9d685aa534916d21923af210f074f3ab16f"
     }
   ]
 }
