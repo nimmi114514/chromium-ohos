@@ -1,3 +1,106 @@
+diff --git a/base/memory/available_memory_monitor.cc b/base/memory/available_memory_monitor.cc
+index 65038ec369..5a9015cc9f 100644
+--- a/base/memory/available_memory_monitor.cc
++++ b/base/memory/available_memory_monitor.cc
+@@ -73,6 +73,9 @@ void AvailableMemoryMonitor::OnMemoryCheckTimer() {
+   if (!sample.has_value()) {
+     // Reset the last sample, since it is now outdated or the OS call failed.
+     last_sample_.reset();
++    for (Observer& obs : observers_) {
++      obs.OnAvailableMemorySampleUnavailable();
++    }
+     return;
+   }
+ 
+@@ -92,6 +95,9 @@ AvailableMemoryMonitor::ComputeAvailableMemory() {
+ 
+   MemorySample sample;
+   sample.available_physical_bytes = info.GetAvailablePhysicalMemory();
++#if BUILDFLAG(IS_OHOS)
++  sample.total_physical_bytes = info.total;
++#endif
+ 
+ #if BUILDFLAG(IS_WIN)
+   // On Windows, GetSystemMemoryInfo maps ullAvailPageFile to swap_free
+diff --git a/base/memory/available_memory_monitor.h b/base/memory/available_memory_monitor.h
+index 9608552de6..596d6828c3 100644
+--- a/base/memory/available_memory_monitor.h
++++ b/base/memory/available_memory_monitor.h
+@@ -32,6 +32,11 @@ class BASE_EXPORT AvailableMemoryMonitor {
+     base::TimeTicks timestamp;
+     base::ByteSize available_physical_bytes;
+ 
++#if BUILDFLAG(IS_OHOS)
++    // Physical memory capacity from the same sample as the available bytes.
++    base::ByteSize total_physical_bytes;
++#endif
++
+ #if BUILDFLAG(IS_WIN)
+     // The following commit metrics are retrieved via the Windows MEMORYSTATUSEX
+     // API. For details on the underlying fields, see:
+@@ -52,6 +57,9 @@ class BASE_EXPORT AvailableMemoryMonitor {
+    public:
+     // Called when a new memory sample is available.
+     virtual void OnAvailableMemoryUpdated(const MemorySample& sample) = 0;
++
++    // Called when the system cannot provide a valid memory sample.
++    virtual void OnAvailableMemorySampleUnavailable() {}
+   };
+ 
+   // Returns the singleton instance.
+diff --git a/base/memory/available_memory_monitor_unittest.cc b/base/memory/available_memory_monitor_unittest.cc
+index a84286e958..f8967af97a 100644
+--- a/base/memory/available_memory_monitor_unittest.cc
++++ b/base/memory/available_memory_monitor_unittest.cc
+@@ -81,11 +81,15 @@ class TestObserver : public AvailableMemoryMonitor::Observer {
+     return last_sample_;
+   }
+ 
++  void OnAvailableMemorySampleUnavailable() override { ++unavailable_count_; }
++
+   int sample_count() const { return sample_count_; }
++  int unavailable_count() const { return unavailable_count_; }
+ 
+  private:
+   std::optional<AvailableMemoryMonitor::MemorySample> last_sample_;
+   int sample_count_ = 0;
++  int unavailable_count_ = 0;
+ };
+ 
+ }  // namespace
+@@ -153,6 +157,32 @@ TEST_F(AvailableMemoryMonitorTest, PollsPeriodically) {
+   monitor.RemoveObserver(&observer);
+ }
+ 
++TEST_F(AvailableMemoryMonitorTest, MissingSampleClearsCacheAndPollingResumes) {
++  TestAvailableMemoryMonitor monitor;
++  TestObserver observer;
++  monitor.AddObserver(&observer);
++
++  task_environment_.FastForwardBy(base::Seconds(2));
++  ASSERT_TRUE(monitor.GetLastSample());
++  EXPECT_EQ(observer.sample_count(), 1);
++  EXPECT_EQ(observer.unavailable_count(), 0);
++
++  monitor.SetFakeSample(std::nullopt);
++  task_environment_.FastForwardBy(base::Seconds(2));
++  EXPECT_FALSE(monitor.GetLastSample());
++  EXPECT_EQ(observer.sample_count(), 1);
++  EXPECT_EQ(observer.unavailable_count(), 1);
++
++  monitor.SetFakeSample(CreateSample(250));
++  task_environment_.FastForwardBy(base::Seconds(2));
++  ASSERT_TRUE(monitor.GetLastSample());
++  EXPECT_EQ(monitor.GetLastSample()->available_physical_bytes,
++            base::ByteSize(250));
++  EXPECT_EQ(observer.sample_count(), 2);
++  EXPECT_EQ(observer.unavailable_count(), 1);
++  monitor.RemoveObserver(&observer);
++}
++
+ TEST_F(AvailableMemoryMonitorTest, StopsPollingWhenNoObservers) {
+   TestAvailableMemoryMonitor monitor;
+   TestObserver observer;
 diff --git a/cc/layers/heads_up_display_layer.cc b/cc/layers/heads_up_display_layer.cc
 index 8cb7251594..c7981db536 100644
 --- a/cc/layers/heads_up_display_layer.cc
@@ -3369,176 +3472,168 @@ index 7b645408fe..21a7a722ef 100644
  }
  
  source_set("unit_tests") {
+diff --git a/components/memory_pressure/multi_source_memory_pressure_monitor_unittest.cc b/components/memory_pressure/multi_source_memory_pressure_monitor_unittest.cc
+index dfc3bfeeb1..04da645274 100644
+--- a/components/memory_pressure/multi_source_memory_pressure_monitor_unittest.cc
++++ b/components/memory_pressure/multi_source_memory_pressure_monitor_unittest.cc
+@@ -10,8 +10,13 @@
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/task_environment.h"
+ #include "base/time/time.h"
++#include "build/build_config.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "components/memory_pressure/system_memory_pressure_evaluator_ohos.h"
++#endif
++
+ namespace memory_pressure {
+ 
+ TEST(MultiSourceMemoryPressureMonitorTest, NoEvaluatorUponConstruction) {
+@@ -45,4 +50,63 @@ TEST(MultiSourceMemoryPressureMonitorTest, RunDispatchCallback) {
+   aggregator->OnVoteForTesting(base::MEMORY_PRESSURE_LEVEL_NONE, std::nullopt);
+ }
+ 
++#if BUILDFLAG(IS_OHOS)
++TEST(MultiSourceMemoryPressureMonitorTest, OhosPlatformEvaluatorVotes) {
++  base::test::SingleThreadTaskEnvironment task_environment;
++  MultiSourceMemoryPressureMonitor monitor;
++  std::optional<base::MemoryPressureLevel> notified_level;
++  monitor.SetDispatchCallbackForTesting(base::BindLambdaForTesting(
++      [&](base::MemoryPressureLevel level) { notified_level = level; }));
++
++  monitor.MaybeStartPlatformVoter();
++  ASSERT_TRUE(monitor.system_evaluator_for_testing());
++  auto* evaluator = static_cast<ohos::SystemMemoryPressureEvaluator*>(
++      monitor.system_evaluator_for_testing());
++  auto* aggregator = monitor.aggregator_for_testing();
++  const auto expect_pressure = [&](base::ByteSize available,
++                                   base::MemoryPressureLevel expected) {
++    evaluator->OnAvailableMemoryUpdated({
++        .timestamp = base::TimeTicks::Now(),
++        .available_physical_bytes = available,
++        .total_physical_bytes = base::MiB(4000),
++    });
++    EXPECT_EQ(expected, aggregator->EvaluateVotesForTesting());
++  };
++
++  // Initial and repeated missing samples must not signal a pressure event.
++  evaluator->OnAvailableMemorySampleUnavailable();
++  EXPECT_EQ(base::MEMORY_PRESSURE_LEVEL_NONE,
++            aggregator->EvaluateVotesForTesting());
++  EXPECT_FALSE(notified_level);
++
++  expect_pressure(base::MiB(1000) + base::ByteSize(1),
++                  base::MEMORY_PRESSURE_LEVEL_NONE);
++  EXPECT_FALSE(notified_level);
++
++  expect_pressure(base::MiB(1000), base::MEMORY_PRESSURE_LEVEL_MODERATE);
++  EXPECT_EQ(base::MEMORY_PRESSURE_LEVEL_MODERATE, notified_level);
++  notified_level.reset();
++  expect_pressure(base::MiB(400) + base::ByteSize(1),
++                  base::MEMORY_PRESSURE_LEVEL_MODERATE);
++  EXPECT_FALSE(notified_level);
++
++  expect_pressure(base::MiB(400), base::MEMORY_PRESSURE_LEVEL_CRITICAL);
++  EXPECT_EQ(base::MEMORY_PRESSURE_LEVEL_CRITICAL, notified_level);
++
++  evaluator->OnAvailableMemorySampleUnavailable();
++  EXPECT_EQ(base::MEMORY_PRESSURE_LEVEL_NONE,
++            aggregator->EvaluateVotesForTesting());
++  EXPECT_EQ(base::MEMORY_PRESSURE_LEVEL_NONE, notified_level);
++  notified_level.reset();
++  evaluator->OnAvailableMemorySampleUnavailable();
++  EXPECT_FALSE(notified_level);
++
++  expect_pressure(base::MiB(400), base::MEMORY_PRESSURE_LEVEL_CRITICAL);
++  EXPECT_EQ(base::MEMORY_PRESSURE_LEVEL_CRITICAL, notified_level);
++
++  expect_pressure(base::MiB(1001), base::MEMORY_PRESSURE_LEVEL_NONE);
++  EXPECT_EQ(base::MEMORY_PRESSURE_LEVEL_NONE, notified_level);
++}
++#endif  // BUILDFLAG(IS_OHOS)
++
+ }  // namespace memory_pressure
+diff --git a/components/memory_pressure/system_memory_pressure_evaluator.cc b/components/memory_pressure/system_memory_pressure_evaluator.cc
+index c5ce0443a5..699442199f 100644
+--- a/components/memory_pressure/system_memory_pressure_evaluator.cc
++++ b/components/memory_pressure/system_memory_pressure_evaluator.cc
+@@ -16,6 +16,8 @@
+ #include "components/memory_pressure/system_memory_pressure_evaluator_mac.h"
+ #elif BUILDFLAG(IS_WIN)
+ #include "components/memory_pressure/threshold_memory_pressure_evaluator.h"
++#elif BUILDFLAG(IS_OHOS)
++#include "components/memory_pressure/system_memory_pressure_evaluator_ohos.h"
+ #endif
+ 
+ namespace memory_pressure {
+@@ -34,6 +36,9 @@ SystemMemoryPressureEvaluator::CreateDefaultSystemEvaluator(
+ #elif BUILDFLAG(IS_WIN)
+   return ThresholdMemoryPressureEvaluator::CreateWithWinDefaults(
+       monitor->CreateVoter());
++#elif BUILDFLAG(IS_OHOS)
++  return std::make_unique<ohos::SystemMemoryPressureEvaluator>(
++      monitor->CreateVoter());
+ #else
+   // Chrome OS and Chromecast evaluators are created in separate components.
+   return nullptr;
 diff --git a/components/memory_pressure/system_memory_pressure_evaluator_ohos.cc b/components/memory_pressure/system_memory_pressure_evaluator_ohos.cc
 new file mode 100644
-index 0000000000..ab312d834f
+index 0000000000..0d6548627f
 --- /dev/null
 +++ b/components/memory_pressure/system_memory_pressure_evaluator_ohos.cc
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,45 @@
 +// Copyright (c) 2024 Huawei Device Co., Ltd. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
-+ 
++
 +#include "components/memory_pressure/system_memory_pressure_evaluator_ohos.h"
-+ 
-+#include "base/functional/bind.h"
-+#include "base/numerics/safe_conversions.h"
-+#include "base/process/process_metrics.h"
-+#include "base/task/single_thread_task_runner.h"
-+#include "base/task/task_traits.h"
-+#include "base/time/time.h"
-+#include "components/memory_pressure/multi_source_memory_pressure_monitor.h"
-+ 
-+namespace {
-+ 
-+int GetAvailableSystemMemoryMiB(const base::SystemMemoryInfo& mem_info) {
-+  const base::ByteSize available =
-+      !mem_info.available.is_zero()
-+          ? mem_info.available
-+          : mem_info.free + mem_info.buffers + mem_info.cached;
-+  return base::saturated_cast<int>(available.InMiB());
-+}
 +
-+}  // namespace
++#include <utility>
 +
-+namespace memory_pressure {
-+namespace ohos {
++#include "components/memory_pressure/memory_pressure_voter.h"
 +
-+const base::TimeDelta SystemMemoryPressureEvaluator::kMemorySamplingPeriod =
-+    base::Seconds(5);
-+
-+const base::TimeDelta SystemMemoryPressureEvaluator::kModeratePressureCooldown =
-+    base::Seconds(10);
-+
-+const int SystemMemoryPressureEvaluator::kDefaultModerateThresholdPc = 75;
-+const int SystemMemoryPressureEvaluator::kDefaultCriticalThresholdPc = 90;
-+const int kFullMemoryThresholdPc = 100;
++namespace memory_pressure::ohos {
 +
 +SystemMemoryPressureEvaluator::SystemMemoryPressureEvaluator(
 +    std::unique_ptr<MemoryPressureVoter> voter)
-+    : memory_pressure::SystemMemoryPressureEvaluator(std::move(voter)),
-+      moderate_pressure_repeat_count_(0) {
-+  if (InferThresholds()) {
-+    StartObserving();
++    : AvailableMemoryMonitorEvaluator(std::move(voter)) {}
++
++SystemMemoryPressureEvaluator::~SystemMemoryPressureEvaluator() = default;
++
++void SystemMemoryPressureEvaluator::OnAvailableMemorySampleUnavailable() {
++  // Stop repeated memory reclamation requests based on a stale sample.
++  if (current_vote() != base::MEMORY_PRESSURE_LEVEL_NONE) {
++    SetCurrentVote(base::MEMORY_PRESSURE_LEVEL_NONE);
++    SendCurrentVote();
 +  }
 +}
 +
-+SystemMemoryPressureEvaluator::SystemMemoryPressureEvaluator(
-+    int moderate_threshold_mb,
-+    int critical_threshold_mb,
-+    std::unique_ptr<MemoryPressureVoter> voter)
-+    : memory_pressure::SystemMemoryPressureEvaluator(std::move(voter)),
-+      moderate_threshold_mb_(moderate_threshold_mb),
-+      critical_threshold_mb_(critical_threshold_mb),
-+      moderate_pressure_repeat_count_(0) {
-+  DCHECK_GE(moderate_threshold_mb_, critical_threshold_mb_);
-+  DCHECK_GT(critical_threshold_mb_, 0);
-+  StartObserving();
-+}
-+
-+void SystemMemoryPressureEvaluator::StartObserving() {
-+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-+  timer_.Start(
-+      FROM_HERE, kMemorySamplingPeriod,
-+      base::BindRepeating(&SystemMemoryPressureEvaluator::CheckMemoryPressure,
-+                          base::Unretained(this)));
-+}
-+
-+void SystemMemoryPressureEvaluator::StopObserving() {
-+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-+  // If StartObserving failed, StopObserving will still get called.
-+  timer_.Stop();
-+}
-+
-+bool SystemMemoryPressureEvaluator::GetSystemMemoryInfo(
-+    base::SystemMemoryInfo* mem_info) {
-+  return base::GetSystemMemoryInfo(mem_info);
-+}
-+
-+void SystemMemoryPressureEvaluator::CheckMemoryPressure() {
-+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-+  // Get the previous pressure level and update the current one.
-+  MemoryPressureLevel old_vote = current_vote();
-+  SetCurrentVote(CalculateCurrentPressureLevel());
-+  // |notify| will be set to true if MemoryPressureListeners need to be
-+  // notified of a memory pressure level state change.
-+  bool notify = false;
-+  switch (current_vote()) {
-+    case base::MEMORY_PRESSURE_LEVEL_NONE:
-+      break;
-+
-+    case base::MEMORY_PRESSURE_LEVEL_MODERATE:
-+      if (old_vote != current_vote()) {
-+        // This is a new transition to moderate pressure so notify.
-+        moderate_pressure_repeat_count_ = 0;
-+        notify = true;
-+      } else {
-+        // Already in moderate pressure, only notify if sustained over the
-+        // cooldown period.
-+        const int kModeratePressureCooldownCycles =
-+            kModeratePressureCooldown / kMemorySamplingPeriod;
-+        if (++moderate_pressure_repeat_count_ ==
-+            kModeratePressureCooldownCycles) {
-+          moderate_pressure_repeat_count_ = 0;
-+          notify = true;
-+        }
-+      }
-+      break;
-+
-+    case base::MEMORY_PRESSURE_LEVEL_CRITICAL:
-+      // Always notify of critical pressure levels.
-+      notify = true;
-+      break;
-+  }
-+ 
-+  SendCurrentVote(notify);
-+}
-+ 
-+bool SystemMemoryPressureEvaluator::InferThresholds() {
-+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-+  base::SystemMemoryInfo mem_info;
-+  if (!GetSystemMemoryInfo(&mem_info)) {
-+    return false;
-+  }
-+ 
-+  const uint64_t total_mib = mem_info.total.InMiB();
-+  critical_threshold_mb_ = base::checked_cast<int>(
-+      total_mib * (kFullMemoryThresholdPc - kDefaultCriticalThresholdPc) /
-+      kFullMemoryThresholdPc);
-+  moderate_threshold_mb_ = base::checked_cast<int>(
-+      total_mib * (kFullMemoryThresholdPc - kDefaultModerateThresholdPc) /
-+      kFullMemoryThresholdPc);
-+  return true;
-+}
-+ 
 +base::MemoryPressureLevel
-+SystemMemoryPressureEvaluator::CalculateCurrentPressureLevel() {
-+  base::SystemMemoryInfo mem_info;
-+  if (GetSystemMemoryInfo(&mem_info)) {
-+    // How much system memory is actively available for use right now, in MBs.
-+    int available = GetAvailableSystemMemoryMiB(mem_info);
-+    // Determine if the available memory is under critical memory pressure.
-+    if (available <= critical_threshold_mb_) {
-+      return base::MEMORY_PRESSURE_LEVEL_CRITICAL;
-+    }
-+ 
-+    // Determine if the available memory is under moderate memory pressure.
-+    if (available <= moderate_threshold_mb_) {
-+      return base::MEMORY_PRESSURE_LEVEL_MODERATE;
-+    }
++SystemMemoryPressureEvaluator::CalculateCurrentPressureLevel(
++    const base::AvailableMemoryMonitor::MemorySample& sample) {
++  const base::ByteSize total = sample.total_physical_bytes;
++  if (total.is_zero()) {
++    return base::MEMORY_PRESSURE_LEVEL_NONE;
 +  }
-+  // No memory pressure was detected.
++
++  // Keep the OHOS thresholds at 10% and 25% of physical memory.
++  if (sample.available_physical_bytes <= total / 10) {
++    return base::MEMORY_PRESSURE_LEVEL_CRITICAL;
++  }
++  if (sample.available_physical_bytes <= total / 4) {
++    return base::MEMORY_PRESSURE_LEVEL_MODERATE;
++  }
 +  return base::MEMORY_PRESSURE_LEVEL_NONE;
 +}
-+ 
-+}  // namespace ohos
-+}  // namespace memory_pressure
++
++}  // namespace memory_pressure::ohos
 diff --git a/components/memory_pressure/system_memory_pressure_evaluator_ohos.h b/components/memory_pressure/system_memory_pressure_evaluator_ohos.h
 new file mode 100644
-index 0000000000..c5c6ac7612
+index 0000000000..fd86944fc3
 --- /dev/null
 +++ b/components/memory_pressure/system_memory_pressure_evaluator_ohos.h
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,57 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -3567,116 +3662,34 @@ index 0000000000..c5c6ac7612
 + * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
 + * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 + */
-+ 
++
 +#ifndef COMPONENTS_MEMORY_PRESSURE_SYSTEM_MEMORY_PRESSURE_EVALUATOR_OHOS_H_
 +#define COMPONENTS_MEMORY_PRESSURE_SYSTEM_MEMORY_PRESSURE_EVALUATOR_OHOS_H_
-+ 
-+#include "base/memory/memory_pressure_listener.h"
-+#include "base/process/process_metrics.h"
-+#include "base/sequence_checker.h"
-+#include "base/time/time.h"
-+#include "base/timer/timer.h"
-+#include "components/memory_pressure/memory_pressure_voter.h"
-+#include "components/memory_pressure/system_memory_pressure_evaluator.h"
-+ 
-+namespace memory_pressure {
-+namespace ohos {
-+ 
-+// Ohos memory pressure voter. Because there is no OS provided signal this
-+// polls at a low frequency, and applies internal hysteresis.
-+class SystemMemoryPressureEvaluator
-+    : public memory_pressure::SystemMemoryPressureEvaluator {
++
++#include <memory>
++
++#include "components/memory_pressure/available_memory_monitor_evaluator.h"
++
++namespace memory_pressure::ohos {
++
++// Reports pressure as a fraction of physical memory on OHOS.
++class SystemMemoryPressureEvaluator final
++    : public AvailableMemoryMonitorEvaluator {
 + public:
-+  using MemoryPressureLevel = base::MemoryPressureLevel;
-+ 
-+  // The memory sampling period, currently 5s.
-+  static const base::TimeDelta kMemorySamplingPeriod;
-+ 
-+  // Constants governing the polling and hysteresis behaviour of the observer.
-+  // The time which should pass between 2 successive moderate memory pressure
-+  // signals.
-+  static const base::TimeDelta kModeratePressureCooldown;
-+ 
-+  // Default minimum free memory thresholds, in percents.
-+  static const int kDefaultModerateThresholdPc;
-+  static const int kDefaultCriticalThresholdPc;
-+ 
-+  // Default constructor. Will choose thresholds automatically based on the
-+  // actual amount of system memory.
 +  explicit SystemMemoryPressureEvaluator(
 +      std::unique_ptr<MemoryPressureVoter> voter);
-+ 
-+  // Constructor with explicit memory thresholds. These represent the amount of
-+  // free memory below which the applicable memory pressure state engages.
-+  SystemMemoryPressureEvaluator(int moderate_threshold_mb,
-+                                int critical_threshold_mb,
-+                                std::unique_ptr<MemoryPressureVoter> voter);
-+ 
-+  ~SystemMemoryPressureEvaluator() override = default;
-+ 
-+  SystemMemoryPressureEvaluator(const SystemMemoryPressureEvaluator&) = delete;
-+  SystemMemoryPressureEvaluator& operator=(
-+      const SystemMemoryPressureEvaluator&) = delete;
-+ 
-+  // Returns the moderate pressure level free memory threshold, in MB.
-+  int moderate_threshold_mb() const { return moderate_threshold_mb_; }
-+ 
-+  // Returns the critical pressure level free memory threshold, in MB.
-+  int critical_threshold_mb() const { return critical_threshold_mb_; }
-+ 
-+ protected:
-+  // Internals are exposed for unittests.
-+ 
-+  // Starts observing the memory fill level. Calls to StartObserving should
-+  // always be matched with calls to StopObserving.
-+  void StartObserving();
-+ 
-+  // Stop observing the memory fill level. May be safely called if
-+  // StartObserving has not been called. Must be called from the same thread on
-+  // which the monitor was instantiated.
-+  void StopObserving();
-+ 
-+  // Checks memory pressure, storing the current level, applying any hysteresis
-+  // and emitting memory pressure level change signals as necessary. This
-+  // function is called periodically while the monitor is observing memory
-+  // pressure. Must be called from the same thread on which the monitor was
-+  // instantiated.
-+  void CheckMemoryPressure();
-+ 
-+  // Automatically infers threshold values based on system memory.
-+  // Returns 'true' if succeeded.
-+  bool InferThresholds();
-+ 
-+  // Calculates the current instantaneous memory pressure level. This does not
-+  // use any hysteresis and simply returns the result at the current moment. Can
-+  // be called on any thread.
-+  MemoryPressureLevel CalculateCurrentPressureLevel();
-+ 
-+  // This is just a wrapper for base:: function;
-+  // declared as virtual for unit testing
-+  virtual bool GetSystemMemoryInfo(base::SystemMemoryInfo* mem_info);
-+ 
++  ~SystemMemoryPressureEvaluator() override;
++
++  // base::AvailableMemoryMonitor::Observer:
++  void OnAvailableMemorySampleUnavailable() override;
++
 + private:
-+  // Threshold amounts of available memory that trigger pressure levels
-+  int moderate_threshold_mb_;
-+  int critical_threshold_mb_;
-+ 
-+  // A periodic timer to check for memory pressure changes.
-+  base::RepeatingTimer timer_;
-+ 
-+  // To slow down the amount of moderate pressure event calls, this gets used to
-+  // count the number of events since the last event occurred. This is used by
-+  // |CheckMemoryPressure| to apply hysteresis on the raw results of
-+  // |CalculateCurrentPressureLevel|.
-+  int moderate_pressure_repeat_count_;
-+ 
-+  // Ensures that this object is used from a single sequence.
-+  SEQUENCE_CHECKER(sequence_checker_);
++  base::MemoryPressureLevel CalculateCurrentPressureLevel(
++      const base::AvailableMemoryMonitor::MemorySample& sample) override;
 +};
-+ 
-+}  // namespace ohos
-+}  // namespace memory_pressure
-+ 
++
++}  // namespace memory_pressure::ohos
++
 +#endif  // COMPONENTS_MEMORY_PRESSURE_SYSTEM_MEMORY_PRESSURE_EVALUATOR_OHOS_H_
 diff --git a/components/memory_system/memory_system.cc b/components/memory_system/memory_system.cc
 index 2f7ab169f7..15ae953167 100644
@@ -115300,6 +115313,86 @@ index 1788e9131e..921972bf06 100644
 +#endif
  
  }  // namespace variations
+diff --git a/components/viz/client/frame_eviction_manager.cc b/components/viz/client/frame_eviction_manager.cc
+index 4033491bd141..b515447b8872 100644
+--- a/components/viz/client/frame_eviction_manager.cc
++++ b/components/viz/client/frame_eviction_manager.cc
+@@ -113,11 +113,20 @@
+   }
+ }
+ 
++void FrameEvictionManager::SetPeriodicCullingDelay(base::TimeDelta delay) {
++  CHECK(delay.is_positive());
++  if (periodic_culling_delay_ == delay)
++    return;
++  periodic_culling_delay_ = delay;
++  if (idle_frame_culling_timer_.IsRunning())
++    StartFrameCullingTimer();
++}
++
+ void FrameEvictionManager::StartFrameCullingTimer() {
+   // Unretained: `idle_frames_culling_timer_` is a member of `this`, doesn't
+   // outlive it, and cancels the task in its destructor.
+   idle_frame_culling_timer_.Start(
+-      FROM_HERE, kPeriodicCullingDelay,
++      FROM_HERE, periodic_culling_delay_,
+       base::BindOnce(&FrameEvictionManager::CullOldUnlockedFrames,
+                      base::Unretained(this)));
+ }
+@@ -189,7 +198,7 @@
+   auto now = clock_->NowTicks();
+   while (!unlocked_frames_.empty() &&
+          (should_cull_all ||
+-          now - unlocked_frames_.back().second >= kPeriodicCullingDelay)) {
++          now - unlocked_frames_.back().second >= periodic_culling_delay_)) {
+     size_t old_size = unlocked_frames_.size();
+     auto* frame = unlocked_frames_.back().first;
+     frame->EvictCurrentFrame();
+diff --git a/components/viz/client/frame_eviction_manager.h b/components/viz/client/frame_eviction_manager.h
+index 1d4a945b07d1..987d999f50a1 100644
+--- a/components/viz/client/frame_eviction_manager.h
++++ b/components/viz/client/frame_eviction_manager.h
+@@ -73,6 +73,7 @@
+   void UnlockFrame(FrameEvictionManagerClient*);
+ 
+   size_t GetMaxNumberOfSavedFrames() const;
++  void SetPeriodicCullingDelay(base::TimeDelta delay);
+ 
+   // For testing only
+   void set_max_number_of_saved_frames(size_t max_number_of_saved_frames) {
+@@ -144,6 +145,7 @@
+   // Argument of the last CullUnlockedFrames call while paused.
+   std::optional<size_t> pending_unlocked_frame_limit_;
+ 
++  base::TimeDelta periodic_culling_delay_ = kPeriodicCullingDelay;
+   base::OneShotDelayedBackgroundTimer idle_frame_culling_timer_;
+   raw_ptr<const base::TickClock> clock_ = base::DefaultTickClock::GetInstance();
+ 
+diff --git a/components/viz/client/frame_eviction_manager_unittest.cc b/components/viz/client/frame_eviction_manager_unittest.cc
+index 1d27c91fcdaa..6c7fc1743631 100644
+--- a/components/viz/client/frame_eviction_manager_unittest.cc
++++ b/components/viz/client/frame_eviction_manager_unittest.cc
+@@ -172,6 +172,20 @@
+ 
+   task_runner->FastForwardBy(FrameEvictionManager::kPeriodicCullingDelay);
+   EXPECT_FALSE(frame2.has_frame());
++
++  TestFrameEvictionManagerClient recent{&manager}, visible{&manager};
++  manager.AddFrame(&recent, false);
++  manager.AddFrame(&visible, true);
++  manager.SetPeriodicCullingDelay(base::Seconds(45));
++  task_runner->FastForwardBy(base::Seconds(44));
++  EXPECT_TRUE(recent.has_frame());
++  manager.SetPeriodicCullingDelay(FrameEvictionManager::kPeriodicCullingDelay);
++  task_runner->FastForwardBy(base::Seconds(2));
++  EXPECT_TRUE(recent.has_frame());
++  manager.SetPeriodicCullingDelay(base::Seconds(45));
++  task_runner->FastForwardBy(base::Seconds(45));
++  EXPECT_FALSE(recent.has_frame());
++  EXPECT_TRUE(visible.has_frame());
+ }
+ 
+ TEST_P(FrameEvictionManagerTest, ScalableEvictionLimits) {
 diff --git a/components/viz/service/BUILD.gn b/components/viz/service/BUILD.gn
 index f26d694210..9bee8e79a3 100644
 --- a/components/viz/service/BUILD.gn
@@ -117601,7 +117694,7 @@ index ec3892a0c0..a7d25a0509 100644
        &BindRenderFrameHostImpl<
            &RenderFrameHostImpl::BindKeySystemSupportReceiver>);
 diff --git a/content/browser/browser_main_loop.cc b/content/browser/browser_main_loop.cc
-index 81f984a64f..2f163817f7 100644
+index 81f984a64f..9b38784c8f 100644
 --- a/content/browser/browser_main_loop.cc
 +++ b/content/browser/browser_main_loop.cc
 @@ -138,6 +138,10 @@
@@ -117625,7 +117718,17 @@ index 81f984a64f..2f163817f7 100644
  #include "content/browser/media/cdm_registry_impl.h"
  #endif
  
-@@ -810,7 +815,7 @@ int BrowserMainLoop::PreCreateThreads() {
+@@ -381,7 +386,8 @@ CreateMemoryPressureMonitor(const base::CommandLine& command_line) {
+   std::unique_ptr<memory_pressure::MultiSourceMemoryPressureMonitor> monitor;
+ 
+ #if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_FUCHSIA) || \
+-    BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++    BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+   monitor =
+       std::make_unique<memory_pressure::MultiSourceMemoryPressureMonitor>();
+ #endif
+@@ -810,7 +816,7 @@ int BrowserMainLoop::PreCreateThreads() {
    }
  #endif
  
@@ -117634,7 +117737,7 @@ index 81f984a64f..2f163817f7 100644
    // Prior to any processing happening on the IO thread, we create the
    // CDM service as it is predominantly used from the IO thread. This must
    // be called on the main thread since it involves file path checks.
-@@ -1553,6 +1558,11 @@ void BrowserMainLoop::PostCreateThreadsImpl() {
+@@ -1553,6 +1559,11 @@ void BrowserMainLoop::PostCreateThreadsImpl() {
    FontUniqueNameLookup::GetInstance();
  #endif
  

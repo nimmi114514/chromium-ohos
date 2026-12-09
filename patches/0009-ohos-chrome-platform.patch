@@ -5871,6 +5871,33 @@ index 0000000000..e5400283f2
 +}  // namespace password_manager_util_ohos
 +
 +#endif  // CHROME_BROWSER_PASSWORD_MANAGER_PASSWORD_MANAGER_UTIL_OHOS_H_
+diff --git a/chrome/browser/performance_manager/BUILD.gn b/chrome/browser/performance_manager/BUILD.gn
+index 1f8d6f40431d..4bd39382fa55 100644
+--- a/chrome/browser/performance_manager/BUILD.gn
++++ b/chrome/browser/performance_manager/BUILD.gn
+@@ -234,6 +234,10 @@
+     ]
+   }
+ 
++  if (is_ohos) {
++    deps += [ "//components/viz/client" ]
++  }
++
+   if (is_chromeos) {
+     sources += [
+       "mechanisms/working_set_trimmer_chromeos.cc",
+diff --git a/chrome/browser/performance_manager/DEPS b/chrome/browser/performance_manager/DEPS
+index 3538eca22f68..0d409fb4787d 100644
+--- a/chrome/browser/performance_manager/DEPS
++++ b/chrome/browser/performance_manager/DEPS
+@@ -1,6 +1,7 @@
+ include_rules = [
+   "+components/performance_manager",
+   "+components/system_cpu",
++  "+components/viz/client/frame_eviction_manager.h",
+   "+chromeos/ash/components/memory",
+   "+dbus"
+ ]
 diff --git a/chrome/browser/performance_manager/policies/page_discarding_policy_ohos.cc b/chrome/browser/performance_manager/policies/page_discarding_policy_ohos.cc
 new file mode 100644
 index 0000000000..82e8b7fea5
@@ -6271,6 +6298,37 @@ index 0000000000..3c4548f081
 +}  // namespace performance_manager::policies
 +
 +#endif  // CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_PAGE_DISCARDING_POLICY_OHOS_H_
+diff --git a/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc b/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc
+index d1e51b83f09e..e68f027bb9e2 100644
+--- a/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc
++++ b/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc
+@@ -16,6 +16,11 @@
+ #include "base/time/time.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_OHOS)
++#include "components/viz/client/frame_eviction_manager.h"
++#endif
++
+ #include "chrome/browser/performance_manager/policies/memory_saver_mode_policy.h"
+ #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
+ #include "chrome/browser/performance_manager/user_tuning/user_performance_tuning_notifier.h"
+@@ -270,6 +275,14 @@
+     state = MemorySaverModeState::kEnabled;
+   }
+   memory_saver_mode_delegate_->ToggleMemorySaverMode(state);
++#if BUILDFLAG(IS_OHOS)
++  // Keep background tabs alive while releasing their last composited frame
++  // sooner when the user has enabled Memory Saver.
++  viz::FrameEvictionManager::GetInstance()->SetPeriodicCullingDelay(
++      state == MemorySaverModeState::kDisabled
++          ? viz::FrameEvictionManager::kPeriodicCullingDelay
++          : base::Seconds(45));
++#endif
+ }
+ 
+ void UserPerformanceTuningManager::OnMemorySaverModePrefChanged() {
 diff --git a/chrome/browser/picture_in_picture/BUILD.gn b/chrome/browser/picture_in_picture/BUILD.gn
 index 347f802c0a..b46344b26b 100644
 --- a/chrome/browser/picture_in_picture/BUILD.gn
