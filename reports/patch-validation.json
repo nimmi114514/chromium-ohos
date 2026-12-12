@@ -48,7 +48,7 @@
     {
       "name": "0009-ohos-chrome-platform.patch",
       "files": 450,
-      "sha256": "cd732711bd8b5cd7e96b73a87020af73081f801a758d9245b26cf8f556516e08"
+      "sha256": "3172d4a175b17d2adfcc7606973bc4138c553f4142d6d721975780e24efb82ce"
     },
     {
       "name": "0010-ohos-shared-components.patch",
