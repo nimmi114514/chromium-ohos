@@ -28521,10 +28521,10 @@ index 0000000000..67a6b73e4b
 +}
 diff --git a/ohos/adapter/window/app_window_adapter.cc b/ohos/adapter/window/app_window_adapter.cc
 new file mode 100644
-index 0000000000..c722d6a7ea
+index 0000000000..7bf15dee93
 --- /dev/null
 +++ b/ohos/adapter/window/app_window_adapter.cc
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,333 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -28670,6 +28670,12 @@ index 0000000000..c722d6a7ea
 +  auto jsFunc = ohos::adapter::GetJSFunction("AppWindow.SetTitle");
 +  if (jsFunc) {
 +    jsFunc->Invoke<void>(title, id);
++  }
++}
++
++void AppWindowAdapter::SetCaptionHeight(int32_t id, int32_t height_px) {
++  if (auto* func = ohos::adapter::GetJSFunction("AppWindow.SetCaptionHeight")) {
++    func->InvokeAsync<void>(id, height_px);
 +  }
 +}
 +
@@ -28854,10 +28860,10 @@ index 0000000000..c722d6a7ea
 +}  // namespace ohos::adapter::window
 diff --git a/ohos/adapter/window/app_window_adapter.h b/ohos/adapter/window/app_window_adapter.h
 new file mode 100644
-index 0000000000..3a64b9e017
+index 0000000000..8f497562bc
 --- /dev/null
 +++ b/ohos/adapter/window/app_window_adapter.h
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,90 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -28923,6 +28929,7 @@ index 0000000000..3a64b9e017
 +                       int32_t max_height,
 +                       int32_t id);
 +  void SetTitle(const std::string& title, int32_t id);
++  void SetCaptionHeight(int32_t id, int32_t height_px);
 +  bool Relaunch();
 +  void StartWindowMoving(int32_t id);
 +  std::vector<std::string> GetWindowsByCoordinate(

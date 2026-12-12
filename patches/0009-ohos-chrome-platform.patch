@@ -11792,10 +11792,10 @@ index 7752581d8c..59da70ade4 100644
  #endif
 diff --git a/chrome/browser/ui/views/frame/browser_frame_view_ohos.cc b/chrome/browser/ui/views/frame/browser_frame_view_ohos.cc
 new file mode 100644
-index 0000000000..522e37ed7e
+index 0000000000..283e32a475
 --- /dev/null
 +++ b/chrome/browser/ui/views/frame/browser_frame_view_ohos.cc
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,93 @@
 +/*
 + * Copyright (c) 2023-2025 Huawei Device Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without
@@ -11828,6 +11828,7 @@ index 0000000000..522e37ed7e
 +#include "chrome/browser/ui/views/frame/browser_frame_view_ohos.h"
 + 
 +#include "base/i18n/rtl.h"
++#include "ohos/adapter/window/app_window_adapter.h"
 +#include "ui/aura/window_tree_host_platform.h"
 +#include "ui/display/display.h"
 +#include "ui/display/screen.h"
@@ -11845,6 +11846,25 @@ index 0000000000..522e37ed7e
 + 
 +bool BrowserFrameViewOhos::CaptionButtonsOnLeadingEdge() const {
 +  return base::i18n::IsRTL();
++}
++
++void BrowserFrameViewOhos::AlignSystemCaptionButtons(const views::View& row) {
++  auto* window = GetBrowserView()->GetNativeWindow();
++  auto* host = window ? window->GetHost() : nullptr;
++  if (!host || !host->GetAcceleratedWidget() || row.height() <= 0) {
++    return;
++  }
++  const gfx::Rect bounds = row.ConvertRectToWidget(row.GetLocalBounds());
++  // WindowKit centers its controls in a region starting at the window top.
++  const int decor_height_dip = bounds.y() + bounds.bottom();
++  const auto display = display::Screen::Get()->GetDisplayNearestWindow(window);
++  const int height_px = display::ohos::ScreenOhos::ConvertDipToPixel(
++                            display, gfx::Rect(1, decor_height_dip)).height();
++  if (height_px > 0 && height_px != requested_decor_height_px_) {
++    requested_decor_height_px_ = height_px;
++    ohos::adapter::window::AppWindowAdapter::GetInstance().SetCaptionHeight(
++        host->GetAcceleratedWidget(), height_px);
++  }
 +}
 +
 +BrowserFrameView::BoundsAndMargins
@@ -11871,10 +11891,10 @@ index 0000000000..522e37ed7e
 +}
 diff --git a/chrome/browser/ui/views/frame/browser_frame_view_ohos.h b/chrome/browser/ui/views/frame/browser_frame_view_ohos.h
 new file mode 100644
-index 0000000000..811a57be96
+index 0000000000..f2121c21ae
 --- /dev/null
 +++ b/chrome/browser/ui/views/frame/browser_frame_view_ohos.h
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,58 @@
 +/*
 + * Copyright (c) 2023-2025 Huawei Device Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without
@@ -11922,16 +11942,17 @@ index 0000000000..811a57be96
 +  BrowserFrameViewOhos& operator=(const BrowserFrameViewOhos&) = delete;
 + 
 +  bool CaptionButtonsOnLeadingEdge() const override;
++  void AlignSystemCaptionButtons(const views::View& row);
 +
 + protected:
 +  BoundsAndMargins GetCaptionButtonBounds() const override;
 +
 + private:
 +  int CaptionButtonsRegionWidth() const;
++  int requested_decor_height_px_ = 0;
 +};
 + 
 +#endif  // CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_FRAME_VIEW_OHOS_H_
-\ No newline at end of file
 diff --git a/chrome/browser/ui/views/frame/browser_native_widget_aura_ohos.cc b/chrome/browser/ui/views/frame/browser_native_widget_aura_ohos.cc
 new file mode 100644
 index 0000000000..c78ff3ed26
@@ -12189,7 +12210,7 @@ index 6bff662b1f..8657647e73 100644
    raw_ptr<BrowserView, AcrossTasksDanglingUntriaged> browser_view_ = nullptr;
  
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index 1d0f0e8863..399efdf918 100644
+index 1d0f0e8863..a03c9b17e4 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
 @@ -12,6 +12,7 @@
@@ -12200,7 +12221,18 @@ index 1d0f0e8863..399efdf918 100644
  #include "base/auto_reset.h"
  #include "base/byte_size.h"
  #include "base/check.h"
-@@ -1003,10 +1004,16 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+@@ -370,6 +371,10 @@
+ #include "ui/views/window/dialog_delegate.h"
+ #include "ui/views/window/hit_test_utils.h"
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "chrome/browser/ui/views/frame/browser_frame_view_ohos.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "ash/constants/ash_switches.h"
+ #include "ash/public/cpp/accelerators.h"
+@@ -1003,10 +1008,16 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
      vertical_tab_strip_region_view_ =
          AddChildView(std::move(vertical_tab_strip_container));
  
@@ -12218,7 +12250,7 @@ index 1d0f0e8863..399efdf918 100644
              CustomFloatingCorner::FrameTheme(), kColorVerticalTabStripShadow,
              /*is_vertical_window_edge=*/true));
      vertical_tab_strip_top_corner_->SetProperty(
-@@ -1015,7 +1022,7 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+@@ -1015,7 +1026,7 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
      vertical_tab_strip_bottom_corner_ =
          AddChildView(std::make_unique<CustomFloatingCorner>(
              *this, CornerOrientation::kBottomLeading,
@@ -12227,6 +12259,26 @@ index 1d0f0e8863..399efdf918 100644
              CustomFloatingCorner::FrameTheme(), kColorVerticalTabStripShadow,
              /*is_vertical_window_edge=*/true));
      vertical_tab_strip_bottom_corner_->SetProperty(
+@@ -4912,6 +4923,19 @@ void BrowserView::Layout(PassKey) {
+   toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
+   GetFrameView()->UpdateMinimumSize();
+ 
++#if BUILDFLAG(IS_OHOS)
++  if (GetIsNormalType() && !browser_widget_->IsFullscreen()) {
++    const views::View* caption_row = horizontal_tab_strip_region_view_.get();
++    if (ShouldDrawVerticalTabStrip()) {
++      caption_row = toolbar_.get();
++    }
++    if (caption_row && caption_row->IsDrawn()) {
++      static_cast<BrowserFrameViewOhos*>(GetFrameView())
++          ->AlignSystemCaptionButtons(*caption_row);
++    }
++  }
++#endif
++
+   if (omnibox::IsWebUIOmniboxInBrowserViewEnabled()) {
+     // When the WebUI Omnibox is embedded directly in the `BrowserView` (instead
+     // of being a separate popup widget), its layout depends on the position of
 diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
 index d3eafb8923..afe2d7ec61 100644
 --- a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
