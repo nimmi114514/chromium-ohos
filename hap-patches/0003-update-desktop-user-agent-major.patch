@@ -2,7 +2,7 @@ diff --git a/web_engine/src/main/ets/utils/CmdArgsHelper.ets b/web_engine/src/ma
 index 876a679..ed8854f 100644
 --- a/web_engine/src/main/ets/utils/CmdArgsHelper.ets
 +++ b/web_engine/src/main/ets/utils/CmdArgsHelper.ets
-@@ -42,7 +42,7 @@ const GOOGLE_API_KEY = 'AIzaSyBHDrl33hwRp4rMQY0ziRbj8K9LPA6vUCY';
+@@ -42,7 +42,7 @@
  const GOOGLE_OAUTH_CLIENT_ID = '77185425430.apps.googleusercontent.com';
  const GOOGLE_OAUTH_CLIENT_SECRET = 'OTJgUOQcT7lO7GsGZq2G4IlT';
  const DESKTOP_USER_AGENT =
