@@ -5872,10 +5872,10 @@ index 0000000000..e5400283f2
 +
 +#endif  // CHROME_BROWSER_PASSWORD_MANAGER_PASSWORD_MANAGER_UTIL_OHOS_H_
 diff --git a/chrome/browser/performance_manager/BUILD.gn b/chrome/browser/performance_manager/BUILD.gn
-index 1f8d6f40431d..4bd39382fa55 100644
+index 1f8d6f4043..4bd39382fa 100644
 --- a/chrome/browser/performance_manager/BUILD.gn
 +++ b/chrome/browser/performance_manager/BUILD.gn
-@@ -234,6 +234,10 @@
+@@ -234,6 +234,10 @@ source_set("impl") {
      ]
    }
  
@@ -5887,7 +5887,7 @@ index 1f8d6f40431d..4bd39382fa55 100644
      sources += [
        "mechanisms/working_set_trimmer_chromeos.cc",
 diff --git a/chrome/browser/performance_manager/DEPS b/chrome/browser/performance_manager/DEPS
-index 3538eca22f68..0d409fb4787d 100644
+index 3538eca22f..0d409fb478 100644
 --- a/chrome/browser/performance_manager/DEPS
 +++ b/chrome/browser/performance_manager/DEPS
 @@ -1,6 +1,7 @@
@@ -6299,7 +6299,7 @@ index 0000000000..3c4548f081
 +
 +#endif  // CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_PAGE_DISCARDING_POLICY_OHOS_H_
 diff --git a/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc b/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc
-index d1e51b83f09e..e68f027bb9e2 100644
+index d1e51b83f0..e68f027bb9 100644
 --- a/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc
 +++ b/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc
 @@ -16,6 +16,11 @@
@@ -6314,7 +6314,7 @@ index d1e51b83f09e..e68f027bb9e2 100644
  #include "chrome/browser/performance_manager/policies/memory_saver_mode_policy.h"
  #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
  #include "chrome/browser/performance_manager/user_tuning/user_performance_tuning_notifier.h"
-@@ -270,6 +275,14 @@
+@@ -270,6 +275,14 @@ void UserPerformanceTuningManager::UpdateMemorySaverModeState() {
      state = MemorySaverModeState::kEnabled;
    }
    memory_saver_mode_delegate_->ToggleMemorySaverMode(state);

@@ -1244,6 +1244,109 @@ index 7beceac45c..04ee9ca662 100644
  #elif BUILDFLAG(IS_FUCHSIA)
      // LogMessage() will silently drop the message if the logger is not valid.
      // Skip the final character of |str_newline|, since LogMessage() will add
+diff --git a/base/memory/available_memory_monitor.cc b/base/memory/available_memory_monitor.cc
+index 65038ec369..5a9015cc9f 100644
+--- a/base/memory/available_memory_monitor.cc
++++ b/base/memory/available_memory_monitor.cc
+@@ -73,6 +73,9 @@ void AvailableMemoryMonitor::OnMemoryCheckTimer() {
+   if (!sample.has_value()) {
+     // Reset the last sample, since it is now outdated or the OS call failed.
+     last_sample_.reset();
++    for (Observer& obs : observers_) {
++      obs.OnAvailableMemorySampleUnavailable();
++    }
+     return;
+   }
+ 
+@@ -92,6 +95,9 @@ AvailableMemoryMonitor::ComputeAvailableMemory() {
+ 
+   MemorySample sample;
+   sample.available_physical_bytes = info.GetAvailablePhysicalMemory();
++#if BUILDFLAG(IS_OHOS)
++  sample.total_physical_bytes = info.total;
++#endif
+ 
+ #if BUILDFLAG(IS_WIN)
+   // On Windows, GetSystemMemoryInfo maps ullAvailPageFile to swap_free
+diff --git a/base/memory/available_memory_monitor.h b/base/memory/available_memory_monitor.h
+index 9608552de6..596d6828c3 100644
+--- a/base/memory/available_memory_monitor.h
++++ b/base/memory/available_memory_monitor.h
+@@ -32,6 +32,11 @@ class BASE_EXPORT AvailableMemoryMonitor {
+     base::TimeTicks timestamp;
+     base::ByteSize available_physical_bytes;
+ 
++#if BUILDFLAG(IS_OHOS)
++    // Physical memory capacity from the same sample as the available bytes.
++    base::ByteSize total_physical_bytes;
++#endif
++
+ #if BUILDFLAG(IS_WIN)
+     // The following commit metrics are retrieved via the Windows MEMORYSTATUSEX
+     // API. For details on the underlying fields, see:
+@@ -52,6 +57,9 @@ class BASE_EXPORT AvailableMemoryMonitor {
+    public:
+     // Called when a new memory sample is available.
+     virtual void OnAvailableMemoryUpdated(const MemorySample& sample) = 0;
++
++    // Called when the system cannot provide a valid memory sample.
++    virtual void OnAvailableMemorySampleUnavailable() {}
+   };
+ 
+   // Returns the singleton instance.
+diff --git a/base/memory/available_memory_monitor_unittest.cc b/base/memory/available_memory_monitor_unittest.cc
+index a84286e958..f8967af97a 100644
+--- a/base/memory/available_memory_monitor_unittest.cc
++++ b/base/memory/available_memory_monitor_unittest.cc
+@@ -81,11 +81,15 @@ class TestObserver : public AvailableMemoryMonitor::Observer {
+     return last_sample_;
+   }
+ 
++  void OnAvailableMemorySampleUnavailable() override { ++unavailable_count_; }
++
+   int sample_count() const { return sample_count_; }
++  int unavailable_count() const { return unavailable_count_; }
+ 
+  private:
+   std::optional<AvailableMemoryMonitor::MemorySample> last_sample_;
+   int sample_count_ = 0;
++  int unavailable_count_ = 0;
+ };
+ 
+ }  // namespace
+@@ -153,6 +157,32 @@ TEST_F(AvailableMemoryMonitorTest, PollsPeriodically) {
+   monitor.RemoveObserver(&observer);
+ }
+ 
++TEST_F(AvailableMemoryMonitorTest, MissingSampleClearsCacheAndPollingResumes) {
++  TestAvailableMemoryMonitor monitor;
++  TestObserver observer;
++  monitor.AddObserver(&observer);
++
++  task_environment_.FastForwardBy(base::Seconds(2));
++  ASSERT_TRUE(monitor.GetLastSample());
++  EXPECT_EQ(observer.sample_count(), 1);
++  EXPECT_EQ(observer.unavailable_count(), 0);
++
++  monitor.SetFakeSample(std::nullopt);
++  task_environment_.FastForwardBy(base::Seconds(2));
++  EXPECT_FALSE(monitor.GetLastSample());
++  EXPECT_EQ(observer.sample_count(), 1);
++  EXPECT_EQ(observer.unavailable_count(), 1);
++
++  monitor.SetFakeSample(CreateSample(250));
++  task_environment_.FastForwardBy(base::Seconds(2));
++  ASSERT_TRUE(monitor.GetLastSample());
++  EXPECT_EQ(monitor.GetLastSample()->available_physical_bytes,
++            base::ByteSize(250));
++  EXPECT_EQ(observer.sample_count(), 2);
++  EXPECT_EQ(observer.unavailable_count(), 1);
++  monitor.RemoveObserver(&observer);
++}
++
+ TEST_F(AvailableMemoryMonitorTest, StopsPollingWhenNoObservers) {
+   TestAvailableMemoryMonitor monitor;
+   TestObserver observer;
 diff --git a/base/memory/platform_shared_memory_handle.cc b/base/memory/platform_shared_memory_handle.cc
 index 3c1180d742..17a90a76fd 100644
 --- a/base/memory/platform_shared_memory_handle.cc
