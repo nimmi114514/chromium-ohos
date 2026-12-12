@@ -2557,10 +2557,10 @@ index 0000000000..dba8ae7dd1
 +}
 diff --git a/ohos/adapter/browser/browser_adapter.cc b/ohos/adapter/browser/browser_adapter.cc
 new file mode 100644
-index 0000000000..deac915977
+index 0000000000..c31fa543c6
 --- /dev/null
 +++ b/ohos/adapter/browser/browser_adapter.cc
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,171 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -2619,7 +2619,10 @@ index 0000000000..deac915977
 +
 +CommandResult BrowserAdapter::ExecuteCommand(const int opt_type,
 +                                             const aki::Value opt_value) {
-+  std::lock_guard<std::mutex> lock(mutex_);
++  // Synchronous commands can wait for the Chromium UI thread.
++  // That thread must remain free to publish close responses.
++  static std::mutex command_mutex;
++  std::lock_guard<std::mutex> lock(command_mutex);
 +
 +  CommandParameter param;
 +  param.type = static_cast<CommandType>(opt_type);
@@ -2678,11 +2681,12 @@ index 0000000000..deac915977
 +}
 +
 +BrowserCloseResponse BrowserAdapter::GetAppCloseResponse() {
++  std::lock_guard<std::mutex> lock(close_response_mutex_);
 +  return app_close_response_;
 +}
 +
 +BrowserCloseResponse BrowserAdapter::GetBrowserCloseResponse(int32_t id) {
-+  std::lock_guard<std::mutex> lock(mutex_);
++  std::lock_guard<std::mutex> lock(close_response_mutex_);
 +  if (close_responses_.contains(id)) {
 +    return close_responses_[id];
 +  } else {
@@ -2700,16 +2704,17 @@ index 0000000000..deac915977
 +
 +void BrowserAdapter::SetBrowserCloseResponse(int32_t id,
 +                                             BrowserCloseResponse response) {
-+  std::lock_guard<std::mutex> lock(mutex_);
++  std::lock_guard<std::mutex> lock(close_response_mutex_);
 +  close_responses_[id] = response;
 +}
 +
 +void BrowserAdapter::SetAppCloseResponse(BrowserCloseResponse response) {
-+  std::lock_guard<std::mutex> lock(mutex_);
++  std::lock_guard<std::mutex> lock(close_response_mutex_);
 +  app_close_response_ = response;
 +}
 +
 +void BrowserAdapter::ResetCloseResponse() {
++  std::lock_guard<std::mutex> lock(close_response_mutex_);
 +  close_responses_.clear();
 +  app_close_response_ = BrowserCloseResponse::kUndetermined;
 +}
@@ -2729,7 +2734,7 @@ index 0000000000..deac915977
 +}  // namespace ohos::adapter
 diff --git a/ohos/adapter/browser/browser_adapter.h b/ohos/adapter/browser/browser_adapter.h
 new file mode 100644
-index 0000000000..2ca5eb3f06
+index 0000000000..18c5ad7c77
 --- /dev/null
 +++ b/ohos/adapter/browser/browser_adapter.h
 @@ -0,0 +1,130 @@
@@ -2855,10 +2860,10 @@ index 0000000000..2ca5eb3f06
 +  ~BrowserAdapter() = default;
 + 
 +  BrowserCallback callback_ = nullptr;
-+  std::mutex mutex_;
++  std::mutex close_response_mutex_;
 +
 +  std::unordered_map<int32_t, BrowserCloseResponse> close_responses_;
-+  BrowserCloseResponse app_close_response_;
++  BrowserCloseResponse app_close_response_ = BrowserCloseResponse::kUndetermined;
 +};
 +}
 +
@@ -27062,10 +27067,10 @@ index 0000000000..ba952cb1df
 +#endif  // OHOS_ADAPTER_WEB_APP_WEB_APP_ADAPTER_H_
 diff --git a/ohos/adapter/web_entry/BUILD.gn b/ohos/adapter/web_entry/BUILD.gn
 new file mode 100644
-index 0000000000..b950929cc8
+index 0000000000..740c7d722f
 --- /dev/null
 +++ b/ohos/adapter/web_entry/BUILD.gn
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,72 @@
 +# Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 +# Redistribution and use in source and binary forms, with or without modification,
 +# are permitted provided that the following conditions are met:
@@ -27101,6 +27106,8 @@ index 0000000000..b950929cc8
 +      "chrome/chrome_loader.cc",
 +      "chrome/chrome_loader.h",
 +      "permission_constants.h",
++      "profile_directory_guard.cc",
++      "profile_directory_guard.h",
 +      "shell/content_shell_loader.cc",
 +      "shell/content_shell_loader.h",
 +      "web_entry_init.cc",
@@ -27138,10 +27145,10 @@ index 0000000000..b950929cc8
 +}
 diff --git a/ohos/adapter/web_entry/chrome/chrome_loader.cc b/ohos/adapter/web_entry/chrome/chrome_loader.cc
 new file mode 100644
-index 0000000000..d501ebcef0
+index 0000000000..ef011edb1f
 --- /dev/null
 +++ b/ohos/adapter/web_entry/chrome/chrome_loader.cc
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,137 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -27179,7 +27186,7 @@ index 0000000000..d501ebcef0
 +
 +#include "ohos/adapter/common/logging.h"
 +#include "ohos/adapter/common/shared_library.h"
-+#include "ohos/adapter/dev_config/dev_config.h"
++#include "ohos/adapter/web_entry/profile_directory_guard.h"
 +#include "ohos/adapter/device_info/device_info.h"
 +#include "ohos/adapter/web_entry/permission_constants.h"
 +
@@ -27255,7 +27262,7 @@ index 0000000000..d501ebcef0
 +      "--enable-logging",
 +      "--ozone-dump-file=/data/storage/el2/base/cache/",
 +      "--no-zygote",
-+      "--user-data-dir=/data/storage/el2/base/files/",
++      std::string("--user-data-dir=") + kDefaultBrowserDataDir,
 +      "--force-renderer-accessibility=complete",
 +      "--disable-gpu-watchdog",
 +  };
@@ -27274,9 +27281,6 @@ index 0000000000..d501ebcef0
 +  }
 +  if (ShouldDisableJit()) {
 +    args.emplace_back("--js-flags=--jitless");
-+  }
-+  for (const auto& command : GetDevCommandLines()) {
-+    args.emplace_back(command);
 +  }
 +  return args;
 +}
@@ -27518,12 +27522,252 @@ index 0000000000..dd1f606dbf
 +};
 +
 +}  // namespace ohos::adapter::web_entry
+diff --git a/ohos/adapter/web_entry/profile_directory_guard.cc b/ohos/adapter/web_entry/profile_directory_guard.cc
+new file mode 100644
+index 0000000000..e89765bb1e
+--- /dev/null
++++ b/ohos/adapter/web_entry/profile_directory_guard.cc
+@@ -0,0 +1,173 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license.
++
++#include "ohos/adapter/web_entry/profile_directory_guard.h"
++
++#include <cerrno>
++#include <fcntl.h>
++#include <filesystem>
++#include <string_view>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace ohos::adapter::web_entry {
++namespace {
++
++constexpr char kLockFile[] = "OHOSBrowserProfile.lock";
++
++class ScopedFd {
++ public:
++  explicit ScopedFd(int fd) : fd_(fd) {}
++  ScopedFd(const ScopedFd&) = delete;
++  ScopedFd& operator=(const ScopedFd&) = delete;
++  ~ScopedFd() {
++    if (fd_ >= 0)
++      close(fd_);
++  }
++  int get() const { return fd_; }
++  int take() {
++    int fd = fd_;
++    fd_ = -1;
++    return fd;
++  }
++
++ private:
++  int fd_;
++};
++
++int FileLock(int fd, int command, struct flock* lock) {
++  int result;
++  do {
++    result = fcntl(fd, command, lock);
++  } while (result == -1 && errno == EINTR);
++  return result;
++}
++
++}  // namespace
++
++std::string GetBrowserDataDir(const std::vector<std::string>& args) {
++  std::string_view directory = kDefaultBrowserDataDir;
++  for (std::string_view arg : args) {
++    constexpr std::string_view whitespace = " \t\n\v\f\r";
++    const auto first = arg.find_first_not_of(whitespace);
++    if (first == arg.npos)
++      continue;
++    arg = arg.substr(first, arg.find_last_not_of(whitespace) - first + 1);
++    if (arg == "--")
++      break;
++    if (arg.starts_with("--"))
++      arg.remove_prefix(2);
++    else if (arg.starts_with('-'))
++      arg.remove_prefix(1);
++    else
++      continue;
++    if (arg == "user-data-dir")
++      directory = {};
++    if (arg.starts_with("user-data-dir="))
++      directory = arg.substr(sizeof("user-data-dir=") - 1);
++  }
++  return std::string(directory);
++}
++
++ProfileDirectoryGuard::~ProfileDirectoryGuard() {
++  Release();
++}
++
++int ProfileDirectoryGuard::TryAcquire(const std::string& directory) {
++  if (directory.empty())
++    return -EINVAL;
++  if (owner_ && owner_ != getpid())
++    Release();
++
++  // Match Chromium's creation of a user-selected directory on first launch.
++  std::error_code ec;
++  std::filesystem::create_directories(directory, ec);
++  if (ec)
++    return -ec.value();
++  ScopedFd dir(open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
++  if (dir.get() < 0)
++    return -errno;
++  struct stat dir_info;
++  if (fstat(dir.get(), &dir_info) < 0)
++    return -errno;
++  if (fd_ >= 0) {
++    // Opening then closing a second fd for the *lock file* would drop this
++    // process's POSIX record lock. Compare the parent directory instead.
++    return dir_info.st_dev == device_ && dir_info.st_ino == directory_inode_
++               ? 0 : -EBUSY;
++  }
++  ScopedFd file(openat(dir.get(), kLockFile,
++                       O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
++                       0600));
++  if (file.get() < 0)
++    return -errno;
++  struct stat file_info;
++  if (fstat(file.get(), &file_info) < 0)
++    return -errno;
++  if (!S_ISREG(file_info.st_mode) || file_info.st_nlink != 1 ||
++      file_info.st_uid != geteuid())
++    return -EINVAL;
++  struct flock request{};
++  request.l_type = F_WRLCK;
++  request.l_whence = SEEK_SET;
++  if (FileLock(file.get(), F_SETLK, &request) < 0) {
++    const int error = errno;
++    if (error != EACCES && error != EAGAIN)
++      return -error;
++    if (FileLock(file.get(), F_GETLK, &request) < 0)
++      return -errno;
++    if (request.l_type == F_UNLCK)
++      return -EAGAIN;
++    return request.l_pid > 0 ? request.l_pid : -EAGAIN;
++  }
++  fd_ = file.take();
++  owner_ = getpid();
++  device_ = dir_info.st_dev;
++  directory_inode_ = dir_info.st_ino;
++  return 0;
++}
++
++void ProfileDirectoryGuard::Release() {
++  if (fd_ >= 0)
++    close(fd_);
++  fd_ = -1;
++  owner_ = 0;
++}
++
++int BrowserStartGuard::Prepare(const std::vector<std::string>& args,
++                               bool protect_directory, bool& should_start) {
++  std::lock_guard lock(mutex_);
++  should_start = false;
++  const pid_t pid = getpid();
++  if (started_pid_ == pid && finished_)
++    return -ESHUTDOWN;
++  if (protect_directory) {
++    const int result = directory_.TryAcquire(GetBrowserDataDir(args));
++    if (result != 0)
++      return result;
++  }
++  if (started_pid_ != pid) {
++    started_pid_ = pid;
++    finished_ = false;
++    should_start = true;
++  }
++  return 0;
++}
++
++void BrowserStartGuard::Finish() {
++  std::lock_guard lock(mutex_);
++  finished_ = true;
++  directory_.Release();
++}
++
++bool BrowserStartGuard::Started() {
++  std::lock_guard lock(mutex_);
++  return started_pid_ == getpid();
++}
++
++bool BrowserStartGuard::Finished() {
++  std::lock_guard lock(mutex_);
++  return started_pid_ == getpid() && finished_;
++}
++
++}  // namespace ohos::adapter::web_entry
+diff --git a/ohos/adapter/web_entry/profile_directory_guard.h b/ohos/adapter/web_entry/profile_directory_guard.h
+new file mode 100644
+index 0000000000..62f3735660
+--- /dev/null
++++ b/ohos/adapter/web_entry/profile_directory_guard.h
+@@ -0,0 +1,55 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license.
++
++#ifndef OHOS_ADAPTER_WEB_ENTRY_PROFILE_DIRECTORY_GUARD_H_
++#define OHOS_ADAPTER_WEB_ENTRY_PROFILE_DIRECTORY_GUARD_H_
++
++#include <mutex>
++#include <string>
++#include <sys/types.h>
++#include <vector>
++
++namespace ohos::adapter::web_entry {
++
++inline constexpr char kDefaultBrowserDataDir[] = "/data/storage/el2/base/files/";
++
++std::string GetBrowserDataDir(const std::vector<std::string>& args);
++
++// Serialized by the caller. A stable lock-file inode is left in place.
++class ProfileDirectoryGuard {
++ public:
++  ProfileDirectoryGuard() = default;
++  ProfileDirectoryGuard(const ProfileDirectoryGuard&) = delete;
++  ProfileDirectoryGuard& operator=(const ProfileDirectoryGuard&) = delete;
++  ~ProfileDirectoryGuard();
++
++  // 0 on ownership, positive PID on conflict, or negative errno on failure.
++  int TryAcquire(const std::string& directory);
++  void Release();
++
++ private:
++  int fd_ = -1;
++  pid_t owner_ = 0;
++  dev_t device_ = 0;
++  ino_t directory_inode_ = 0;
++};
++
++class BrowserStartGuard {
++ public:
++  // A successful repeated call from this process does not start another main.
++  int Prepare(const std::vector<std::string>& args, bool protect_directory,
++              bool& should_start);
++  void Finish();
++  bool Started();
++  bool Finished();
++
++ private:
++  std::mutex mutex_;
++  ProfileDirectoryGuard directory_;
++  pid_t started_pid_ = 0;
++  bool finished_ = false;
++};
++
++}  // namespace ohos::adapter::web_entry
++
++#endif  // OHOS_ADAPTER_WEB_ENTRY_PROFILE_DIRECTORY_GUARD_H_
 diff --git a/ohos/adapter/web_entry/web_entry.cc b/ohos/adapter/web_entry/web_entry.cc
 new file mode 100644
-index 0000000000..da867af427
+index 0000000000..95b189601f
 --- /dev/null
 +++ b/ohos/adapter/web_entry/web_entry.cc
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,174 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -27558,12 +27802,13 @@ index 0000000000..da867af427
 +#include <vector>
 +#include "ohos/adapter/web_entry/web_loader.h"
 +
-+#include <atomic>
 +#include <chrono>
 +#include <thread>
 +
 +#include "ohos/adapter/aki_hook/aki_hook.h"
 +#include "ohos/adapter/common/constants.h"
++#include "ohos/adapter/dev_config/dev_config.h"
++#include "ohos/adapter/web_entry/profile_directory_guard.h"
 +#include "ohos/adapter/common/logging.h"
 +#include "ohos/adapter/multiprocess/app_spawn_communication.h"
 +#include "ohos/adapter/multiprocess/command_line/command_line.h"
@@ -27574,8 +27819,7 @@ index 0000000000..da867af427
 +const std::string kFdRemapCommand = "--fds_to_remap";
 +const std::string kCrashpadHandler = "CrashpadHandler";
 +
-+static bool g_initialized = false;
-+static std::atomic<bool> g_destroyed(false);
++static BrowserStartGuard g_browser_start;
 +
 +void DestroyBrowser() {
 +  LOGE("The browser process has exited");
@@ -27589,27 +27833,45 @@ index 0000000000..da867af427
 +}
 +
 +bool BrowserDestroyed() {
-+  return g_destroyed.load();
++  return g_browser_start.Finished();
++}
++
++bool HasBrowserMainStarted() {
++  return g_browser_start.Started();
++}
++
++int TryRunBrowser(const std::vector<std::string>& args) {
++  std::vector<std::string> effective_args;
++  if (USE_LOADER_TARGET == kChrome) {
++    // Freeze a single snapshot. The guard sees the same overrides, in the
++    // same order, as the ChromeMain command line.
++    static const auto dev_args = GetDevCommandLines();
++    effective_args = dev_args;
++  }
++  effective_args.insert(effective_args.end(), args.begin(), args.end());
++  bool should_start;
++  const int status = g_browser_start.Prepare(
++      effective_args, USE_LOADER_TARGET == kChrome, should_start);
++  if (status != 0 || !should_start)
++    return status;
++
++  ohos::adapter::multiprocess::CommandLine::InitForCurrentProcess(args);
++  std::thread chromium_main_thread([args = std::move(effective_args)] {
++    auto loader = BasicLoader::Create(USE_LOADER_TARGET);
++    const int result = loader->StartMainProcess(args);
++    if (result != 0)
++      LOGE("Browser main returned %{public}d", result);
++    g_browser_start.Finish();
++    DestroyBrowser();
++  });
++  chromium_main_thread.detach();
++  return 0;
 +}
 +
 +void RunBrowser(const std::vector<std::string>& args) {
-+  LOGI("RunBrowser in g_initialized: %{public}d", g_initialized);
-+  ohos::adapter::multiprocess::CommandLine::InitForCurrentProcess(args);
-+
-+  if (!g_initialized) {
-+    std::thread chromiumMainthread([args]() {
-+      auto loader = BasicLoader::Create(USE_LOADER_TARGET);
-+      if (loader->StartMainProcess(args) != 0) {
-+        return;
-+      }
-+      DestroyBrowser();
-+      g_destroyed.store(true);
-+    });
-+    chromiumMainthread.detach();
-+    g_initialized = true;
-+  }
-+
-+  LOGI("RunBrowser out g_initialized: %{public}d", g_initialized);
++  const int result = TryRunBrowser(args);
++  if (result != 0)
++    LOGE("Browser profile unavailable (%{public}d)", result);
 +}
 +
 +int RunOtherProcessType(int process_type) {
@@ -27682,10 +27944,10 @@ index 0000000000..da867af427
 +}  // namespace ohos::adapter::web_entry
 diff --git a/ohos/adapter/web_entry/web_entry.h b/ohos/adapter/web_entry/web_entry.h
 new file mode 100644
-index 0000000000..cb61c3f84a
+index 0000000000..73612a0503
 --- /dev/null
 +++ b/ohos/adapter/web_entry/web_entry.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,45 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -27723,6 +27985,8 @@ index 0000000000..cb61c3f84a
 +
 +namespace ohos::adapter::web_entry {
 +
++int TryRunBrowser(const std::vector<std::string>& args);
++bool HasBrowserMainStarted();
 +void RunBrowser(const std::vector<std::string>& args);
 +int RunOtherProcessType(int process_type);
 +int RunIsolateProcessType(int process_type, const std::vector<std::string>& args);
@@ -27731,10 +27995,10 @@ index 0000000000..cb61c3f84a
 +#endif  // OHOS_ADAPTER_WEB_ENTRY_H_
 diff --git a/ohos/adapter/web_entry/web_entry_init.cc b/ohos/adapter/web_entry/web_entry_init.cc
 new file mode 100644
-index 0000000000..101f6e1af0
+index 0000000000..355efb2d0f
 --- /dev/null
 +++ b/ohos/adapter/web_entry/web_entry_init.cc
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,158 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -27765,6 +28029,7 @@ index 0000000000..101f6e1af0
 + */
 +
 +#include "ohos/adapter/web_entry/web_entry_init.h"
++#include <cerrno>
 +#include <string>
 +#include <vector>
 +
@@ -27780,49 +28045,57 @@ index 0000000000..101f6e1af0
 +
 +namespace ohos::adapter::web_entry {
 +
++static bool ReadBrowserArgs(napi_env env, napi_callback_info info,
++                            std::vector<std::string>& result) {
++  size_t argc = 1;
++  napi_value argv[1] = {};
++  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok)
++    return false;
++  if (argc == 0)
++    return true;
++  uint32_t count = 0;
++  if (napi_get_array_length(env, argv[0], &count) != napi_ok)
++    return false;
++  for (uint32_t i = 0; i < count; ++i) {
++    napi_value item;
++    size_t length;
++    if (napi_get_element(env, argv[0], i, &item) != napi_ok ||
++        napi_get_value_string_utf8(env, item, nullptr, 0, &length) != napi_ok)
++      return false;
++    std::string value(length + 1, '\0');
++    if (napi_get_value_string_utf8(env, item, value.data(), value.size(),
++                                   &length) != napi_ok)
++      return false;
++    value.resize(length);
++    if (value.find('\0') != std::string::npos)
++      return false;
++    result.push_back(std::move(value));
++  }
++  return true;
++}
++
++static napi_value TryRunBrowserForJS(napi_env env, napi_callback_info info) {
++  std::vector<std::string> args;
++  const int status = ReadBrowserArgs(env, info, args) ? TryRunBrowser(args) : -EINVAL;
++  napi_value result;
++  return napi_create_int32(env, status, &result) == napi_ok ? result : nullptr;
++}
++
 +static napi_value RunBrowser(napi_env env, napi_callback_info info) {
 +  TRACE_EVENT_0("RunBrowser");
-+  std::vector<std::string> vec_args;
-+  size_t argc = 1;
-+  napi_value args[1] = {nullptr};
-+  
-+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok) {
-+    LOGE("RunBrowser napi_get_cb_info failed");
++  std::vector<std::string> args;
++  if (!ReadBrowserArgs(env, info, args)) {
++    napi_throw_type_error(env, nullptr, "Expected an array of browser arguments");
 +    return nullptr;
 +  }
-+  uint32_t args_len = 0;
-+  napi_status status = napi_get_array_length(env, args[0], &args_len);
-+  if (status != napi_ok || args_len == 0) {
-+    web_entry::RunBrowser(vec_args);
-+    return nullptr;
-+  }
-+
-+  for (uint32_t i = 0; i < args_len; i++) {
-+    napi_value element;
-+    status = napi_get_element(env, args[0], i, &element);
-+    if (status != napi_ok) {
-+      break;
-+    }
-+    size_t element_len = 0;
-+    status = napi_get_value_string_utf8(env, element, nullptr, 0, &element_len);
-+    if (status != napi_ok) {
-+      break;
-+    }
-+    char* element_value = new char[element_len + 1];
-+    if (element_value) {
-+      status = napi_get_value_string_utf8(env, element, element_value,
-+                                          element_len + 1, &element_len);
-+      if (status != napi_ok) {
-+        delete[] element_value;
-+        break;
-+      }
-+      vec_args.push_back(element_value);
-+      delete[] element_value;
-+    }
-+  }
-+  
-+  web_entry::RunBrowser(vec_args);
++  web_entry::RunBrowser(args);
 +  return nullptr;
++}
++
++static napi_value HasBrowserMainStartedForJS(napi_env env, napi_callback_info) {
++  napi_value result;
++  return napi_get_boolean(env, HasBrowserMainStarted(), &result) == napi_ok
++             ? result : nullptr;
 +}
 +
 +static napi_value RunOtherProcessType(napi_env env, napi_callback_info info) {
@@ -27872,6 +28145,8 @@ index 0000000000..101f6e1af0
 +void Register(napi_env env, napi_value exports) {
 +  napi_property_descriptor desc[] = {
 +      DECLARE_NAPI_METHOD("runBrowser", web_entry::RunBrowser),
++      DECLARE_NAPI_METHOD("tryRunBrowser", TryRunBrowserForJS),
++      DECLARE_NAPI_METHOD("hasBrowserMainStarted", HasBrowserMainStartedForJS),
 +      DECLARE_NAPI_METHOD("runOtherProcessType", web_entry::RunOtherProcessType),
 +      DECLARE_NAPI_METHOD("ShouldDisableJit", ShouldDisableJitForJS)
 +  };
