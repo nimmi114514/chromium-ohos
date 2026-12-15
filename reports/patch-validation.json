@@ -38,7 +38,7 @@
     {
       "name": "0007-ohos-ui-and-ozone.patch",
       "files": 225,
-      "sha256": "6e163dc17bc09a2ff8b1eb4feb43973b5446606d484c99e4fb36b47ccbe9c89d"
+      "sha256": "7c3414b5fb40637c9d25eefe57acc76ddf9234672c345ac2f74cb469c0cd51c6"
     },
     {
       "name": "0008-ohos-third-party-platforms.patch",

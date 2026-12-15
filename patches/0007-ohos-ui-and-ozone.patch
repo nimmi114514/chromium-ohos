@@ -21279,10 +21279,10 @@ index 12a514b89c..0df03d3c9d 100644
        // Any type of path, whether on a local/native volume or a remote/virtual
 diff --git a/ui/shell_dialogs/select_file_dialog_ohos.cc b/ui/shell_dialogs/select_file_dialog_ohos.cc
 new file mode 100644
-index 0000000000..e9166b4be1
+index 0000000000..e01d2f9c3a
 --- /dev/null
 +++ b/ui/shell_dialogs/select_file_dialog_ohos.cc
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,186 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -21315,10 +21315,13 @@ index 0000000000..e9166b4be1
 +#include "ui/shell_dialogs/select_file_dialog_ohos.h"
 +
 +#include <json/json.h>
++#include <utility>
 +#include <vector>
 +
 +#include "base/files/file_util.h"
++#include "base/functional/bind.h"
 +#include "base/logging.h"
++#include "base/memory/scoped_refptr.h"
 +#include "base/notreached.h"
 +#include "base/ohos/task_scheduler/task_runner_ohos.h"
 +#include "base/threading/thread_restrictions.h"
@@ -21380,17 +21383,26 @@ index 0000000000..e9166b4be1
 +    const base::FilePath::StringType& default_extension,
 +    gfx::NativeWindow owning_window,
 +    const GURL* caller) {
-+  bool multi_files = (type == Type::SELECT_OPEN_MULTI_FILE) ? true : false;
-+  auto callback = [this, multi_files](const std::string& path) {
-+    std::vector<ui::SelectedFileInfo> paths = ConvertJSONToStringArray(path);
-+    auto task = paths.size() ?
-+                  base::BindOnce(&SelectFileDialogOHOS::CompleteOpen, this, paths, multi_files) :
-+                  base::BindOnce(&SelectFileDialogOHOS::CancelOpen, this);
-+    base::TaskRunnerOHOS::GetUIThreadTaskRunner()->PostTask(FROM_HERE, std::move(task));
++  const bool multi_files = type == SELECT_OPEN_MULTI_FILE;
++  // The system picker can outlive the tab. Keep the dialog alive through the
++  // UI task, which checks whether the listener is still attached.
++  auto callback = [self = base::WrapRefCounted(this), multi_files](
++                      const std::string& path) {
++    auto paths = self->ConvertJSONToStringArray(path);
++    auto task = paths.empty()
++                    ? base::BindOnce(&SelectFileDialogOHOS::CancelOpen, self)
++                    : base::BindOnce(&SelectFileDialogOHOS::CompleteOpen, self,
++                                     std::move(paths), multi_files);
++    base::TaskRunnerOHOS::GetUIThreadTaskRunner()->PostTask(FROM_HERE,
++                                                          std::move(task));
 +  };
++
++  // SelectFile permits a null filter for an unrestricted picker.
++  const FileTypeInfo default_types;
++  const FileTypeInfo& types = file_types ? *file_types : default_types;
 +  std::vector<std::string> descriptions;
 +  for (const std::u16string& u16_description :
-+       file_types->extension_description_overrides) {
++       types.extension_description_overrides) {
 +    std::string description = base::UTF16ToUTF8(u16_description);
 +    descriptions.push_back(description);
 +  }
@@ -21399,15 +21411,15 @@ index 0000000000..e9166b4be1
 +    case SELECT_UPLOAD_FOLDER:
 +    case SELECT_EXISTING_FOLDER:
 +      FileSelectPicker::GetInstance().ShowFilePickerDirDialog(
-+          file_types->file_access_persist, callback);
++          types.file_access_persist, callback);
 +      break;
 +    case SELECT_OPEN_FILE:
 +    case SELECT_OPEN_MULTI_FILE: {
 +      SelectFileDialogParams select_params;
-+      select_params.multi_files = (type == SELECT_OPEN_MULTI_FILE);
-+      select_params.extensions = std::move(file_types->extensions);
++      select_params.multi_files = multi_files;
++      select_params.extensions = types.extensions;
 +      select_params.descriptions = std::move(descriptions);
-+      select_params.include_all_files = file_types->include_all_files;
++      select_params.include_all_files = types.include_all_files;
 +      FileSelectPicker::GetInstance().ShowFilePickerDialog(select_params, callback);
 +      break;
 +    }
@@ -21415,9 +21427,9 @@ index 0000000000..e9166b4be1
 +      SaveAsDialogParams save_as_params;
 +      save_as_params.file_name = default_path.BaseName().AsUTF8Unsafe();
 +      save_as_params.dir_name = default_path.DirName().AsUTF8Unsafe();
-+      save_as_params.extensions = std::move(file_types->extensions);
++      save_as_params.extensions = types.extensions;
 +      save_as_params.descriptions = std::move(descriptions);
-+      save_as_params.include_all_files = file_types->include_all_files;
++      save_as_params.include_all_files = types.include_all_files;
 +      FileSelectPicker::GetInstance().ShowSaveAsDialog(save_as_params, callback);
 +      break;
 +    }
