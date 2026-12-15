@@ -23521,10 +23521,10 @@ index 0000000000..27fc8c1fd8
 +}
 diff --git a/ohos/adapter/screen/screen_adapter.cc b/ohos/adapter/screen/screen_adapter.cc
 new file mode 100644
-index 0000000000..1e70109cc4
+index 0000000000..feba945324
 --- /dev/null
 +++ b/ohos/adapter/screen/screen_adapter.cc
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,256 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -23616,6 +23616,9 @@ index 0000000000..1e70109cc4
 +      display["scaledDensity"].As<float>() * font_size_zoom_;
 +  ohos_display.x_dpi = display["xDPI"].As<float>();
 +  ohos_display.y_dpi = display["yDPI"].As<float>();
++  auto hdr10 = complete_display["supportsHdr10"];
++  ohos_display.supports_hdr10 =
++      !hdr10.IsUndefined() && !hdr10.IsNull() && hdr10.As<bool>();
 +
 +  ohos_display.avail_area.left = avail_area["left"].As<int32_t>();
 +  ohos_display.avail_area.top = avail_area["top"].As<int32_t>();
@@ -23780,10 +23783,10 @@ index 0000000000..1e70109cc4
 +}  // namespace ohos
 diff --git a/ohos/adapter/screen/screen_adapter.h b/ohos/adapter/screen/screen_adapter.h
 new file mode 100644
-index 0000000000..2096c2645b
+index 0000000000..94db754430
 --- /dev/null
 +++ b/ohos/adapter/screen/screen_adapter.h
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,146 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -23878,6 +23881,7 @@ index 0000000000..2096c2645b
 +  float scaled_density = 0.0;
 +  float x_dpi = 0.0;
 +  float y_dpi = 0.0;
++  bool supports_hdr10 = false;
 +};
 +
 +struct OhosDisplayBrightness {

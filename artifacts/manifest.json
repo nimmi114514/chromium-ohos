@@ -1,5 +1,5 @@
 {
-  "created": "2026-12-12T17:52:34.562748+00:00",
+  "created": "2026-12-15T12:28:27.973218+00:00",
   "chromiumVersion": "158.0.8116.0",
   "chromiumRevision": "566635fe3ce2912169a6ca76a00a7ee1d8e400e9",
   "api": 26,
@@ -10,39 +10,39 @@
   "runtimeValidation": "pending",
   "hap": {
     "path": "chromium-158.0.8116.0-ohos-api26-arm64-release-signed.hap",
-    "size": 201062571,
-    "sha256": "e55311c0de142490dd1b1b964e20f0af852d73d912c0e853fd64c16d0f77d3c4"
+    "size": 201062124,
+    "sha256": "0a5ca02c0d95ef5b819d8117a2157b50d6d58bdc33441fcddc3fcf1b3a4861cb"
   },
   "unsignedHap": {
     "path": "chromium-158.0.8116.0-ohos-api26-arm64-release-unsigned.hap",
-    "size": 201014436,
-    "sha256": "538e5898fbcfa82dcfd06369a8a551daf3c69b4f06ae49b174f88aa5a4b80693"
+    "size": 201014293,
+    "sha256": "e828f48d708f653c9f49303f7776aef3a3fc4773b5253d69b9ca20150fa216a3"
   },
   "nativeLibraries": [
     {
       "path": "libs/arm64-v8a/libadapter.so",
-      "sha256": "d5b139d435ecc5da0513a4dcd2ae1bda0a7ebc3a213aa6bf9d9e088abcc2dc73",
-      "sizeBytes": 1458592,
+      "sha256": "756024ec88c778668a82d16bea77cf89c4ac58c4f9e9f199271118ed0d746e7d",
+      "sizeBytes": 1458880,
       "zipCompressionMethod": 8,
-      "buildSourceSha256": "9c5de523e286ff44fac10236c5c35b3b4e31b5e0d223d48d798df733e3a1b068",
+      "buildSourceSha256": "67626d5edb0620e2ed86a7654090ff49d9dc0e60414d31bd4f4625a4085599a0",
       "allocatedSectionsMatchBuild": true,
       "allocatedSectionsChecked": 25,
       "symbolsStripped": true
     },
     {
       "path": "libs/arm64-v8a/libchrome_main_web.so",
-      "sha256": "0425ca27ec8c0103a997c380c1b5af9855c0ebf2913ccb57d40fee60168168e2",
+      "sha256": "dfc61d3b2d8d599952082c82141930828203fb631af7ec6ead409e51e2710945",
       "sizeBytes": 254041096,
       "zipCompressionMethod": 8,
-      "buildSourceSha256": "f985885ce8f78ed7566da40793b1ef371a3c92b3db0647fd1d3e4a34d3de9756",
+      "buildSourceSha256": "f21d11f732e31cbf116cc69a0223ee8dad98032e175efab68bc5d10fa497beb7",
       "allocatedSectionsMatchBuild": true,
       "allocatedSectionsChecked": 27,
       "symbolsStripped": true
     }
   ],
   "nativeBuildIds": {
-    "libadapter.so": "ee0d428a37173b6e883eee708484234a791cd571",
-    "libchrome_main_web.so": "eb2b2490c0f1470c96c7ee9cfa9f7a5f284e3fe4"
+    "libadapter.so": "455121378fb86999585f8307e65a42b0d1297d04",
+    "libchrome_main_web.so": "30bf47c85b05537caffc5ea064ab972a45c3176e"
   },
   "resources": [
     {

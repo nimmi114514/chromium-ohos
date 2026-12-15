@@ -119793,7 +119793,7 @@ index 7c7e8a4a82..609e03bfbf 100644
    virtual ~RenderViewHostDelegateView() {}
  };
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 98303c3ef0..c69095f405 100644
+index 98303c3ef0..c1c228863b 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
 @@ -138,9 +138,9 @@
@@ -119817,7 +119817,18 @@ index 98303c3ef0..c69095f405 100644
    ui::BrowserAccessibilityManager* manager =
        host()->GetOrCreateRootBrowserAccessibilityManager();
    if (manager && manager->GetBrowserAccessibilityRoot())
-@@ -3996,4 +3996,29 @@ void RenderWidgetHostViewAura::ForwardArabicIndicCharEventWithLatencyInfo(
+@@ -2086,6 +2086,10 @@ void RenderWidgetHostViewAura::EnsureCaretNotInRect(
+   // If keyboard is disabled, reset the insets_.
+   if (keyboard_occluded_bounds_.IsEmpty()) {
+     SetInsets(gfx::Insets());
++#if BUILDFLAG(IS_OHOS)
++    // No caret to move. A reattached view may not have a top-level window yet.
++    return;
++#endif
+   } else {
+     UpdateInsetsWithVirtualKeyboardEnabled();
+   }
+@@ -3996,4 +4000,29 @@ void RenderWidgetHostViewAura::ForwardArabicIndicCharEventWithLatencyInfo(
  }
  #endif  // BUILDFLAG(IS_WIN)
  
@@ -141557,6 +141568,36 @@ index db2a480c31..6cbf45b267 100644
  };
  
  using CreateFetcherCB =
+diff --git a/media/base/video_codec_string_parsers.cc b/media/base/video_codec_string_parsers.cc
+index a1cd4b1497..6be57e52e0 100644
+--- a/media/base/video_codec_string_parsers.cc
++++ b/media/base/video_codec_string_parsers.cc
+@@ -12,6 +12,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_split.h"
+ #include "base/strings/string_util.h"
++#include "build/build_config.h"
+ #include "media/base/video_color_space.h"
+ #include "ui/gfx/color_space.h"
+ 
+@@ -217,6 +218,17 @@ std::optional<VideoType> ParseNewStyleVp9CodecID(std::string_view codec_id) {
+ }
+ 
+ std::optional<VideoType> ParseLegacyVp9CodecID(std::string_view codec_id) {
++#if BUILDFLAG(IS_OHOS)
++  // Some WebM manifests use this short profile-2 name. Both MIME probing
++  // and SourceBuffer track validation must resolve it to the same codec.
++  // The stream supplies the actual transfer function and bit depth.
++  if (codec_id == "vp9.2") {
++    return VideoType{.codec = VideoCodec::kVP9,
++                     .profile = VP9PROFILE_PROFILE2,
++                     .level = kNoVideoCodecLevel,
++                     .color_space = VideoColorSpace::REC709()};
++  }
++#endif
+   if (codec_id == "vp9" || codec_id == "vp9.0") {
+     // Profile is not included in the codec string. Consumers of parsed codec
+     // should handle by rejecting ambiguous string or resolving to a default
 diff --git a/media/base/video_frame_metadata.cc b/media/base/video_frame_metadata.cc
 index 9b46de3036..54c2dcd40a 100644
 --- a/media/base/video_frame_metadata.cc
@@ -146320,6 +146361,31 @@ index 0000000000..b4bb78344e
 +}  // namespace media
 +
 +#endif  // OHOS_AUDIO_DECODER_LOOP_H
+diff --git a/media/filters/stream_parser_factory.cc b/media/filters/stream_parser_factory.cc
+index 8c74c41afa..437d28297a 100644
+--- a/media/filters/stream_parser_factory.cc
++++ b/media/filters/stream_parser_factory.cc
+@@ -97,6 +97,10 @@ static const CodecInfo kVP8CodecInfo = {"vp8", CodecInfo::VIDEO, nullptr,
+                                         CodecInfo::HISTOGRAM_VP8};
+ static const CodecInfo kLegacyVP9CodecInfo = {"vp9", CodecInfo::VIDEO, nullptr,
+                                               CodecInfo::HISTOGRAM_VP9};
++#if BUILDFLAG(IS_OHOS)
++static const CodecInfo kWebMVp9Profile2 = {"vp9.2", CodecInfo::VIDEO, nullptr,
++                                           CodecInfo::HISTOGRAM_VP9};
++#endif
+ static const CodecInfo kVP9CodecInfo = {"vp09.*", CodecInfo::VIDEO, nullptr,
+                                         CodecInfo::HISTOGRAM_VP9};
+ static const CodecInfo kVorbisCodecInfo = {"vorbis", CodecInfo::AUDIO, nullptr,
+@@ -115,6 +119,9 @@ static const CodecInfo kAV1CodecInfo = {"av01.*", CodecInfo::VIDEO, nullptr,
+ static const auto kVideoWebMCodecs = std::to_array<const CodecInfo* const>({
+     &kVP8CodecInfo,
+     &kLegacyVP9CodecInfo,
++#if BUILDFLAG(IS_OHOS)
++    &kWebMVp9Profile2,
++#endif
+     &kVP9CodecInfo,
+     &kVorbisCodecInfo,
+     &kOpusCodecInfo,
 diff --git a/media/gpu/BUILD.gn b/media/gpu/BUILD.gn
 index 367121ab77..3abac8862d 100644
 --- a/media/gpu/BUILD.gn

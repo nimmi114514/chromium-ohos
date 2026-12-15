@@ -13,6 +13,7 @@ const logger={info(){},warn(){},error(){}};
 const m={exports:{}};
 vm.runInNewContext(output,{exports:m.exports,getContext:a=>a.context,require(name){
  if(name==='./WebBaseAbility')return {WebBaseAbility:Base};
+ if(name==='../common/Constants')return {kTitleBarHeightVP:{kDefault:37}};
  if(name==='@kit.BasicServicesKit')return {settings,deviceInfo:{sdkApiVersion:26}};
  if(name==='../utils/LogUtil')return {default:logger};
  return new Proxy({},{get:()=>undefined});

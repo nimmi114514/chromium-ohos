@@ -3856,6 +3856,23 @@ index 03d9c951f5..f88c9e7c5e 100644
  namespace ui {
  
  class VirtualKeyboardController;
+diff --git a/ui/base/ime/input_method_base.cc b/ui/base/ime/input_method_base.cc
+index 5c91cc1a03..76b16ac896 100644
+--- a/ui/base/ime/input_method_base.cc
++++ b/ui/base/ime/input_method_base.cc
+@@ -165,8 +165,10 @@ void InputMethodBase::SetFocusedTextInputClientInternal(
+   OnDidChangeFocusedClient(old, client);
+   NotifyTextInputStateChanged(text_input_client_);
+ 
+-  // Move new focused window if necessary.
+-  if (text_input_client_ && !keyboard_bounds_.IsEmpty())
++  // A background OHOS tab may still have an inset from when it owned the
++  // keyboard. Replay empty bounds as well when it regains focus.
++  if (text_input_client_ &&
++      (BUILDFLAG(IS_OHOS) || !keyboard_bounds_.IsEmpty()))
+     text_input_client_->EnsureCaretNotInRect(keyboard_bounds_);
+ }
+ 
 diff --git a/ui/base/ime/linux/BUILD.gn b/ui/base/ime/linux/BUILD.gn
 index aa6e9f2437..f194330fc0 100644
 --- a/ui/base/ime/linux/BUILD.gn
@@ -3907,10 +3924,10 @@ index 0000000000..e2dad8bdbf
 \ No newline at end of file
 diff --git a/ui/base/ime/ohos/input_method_ohos.cc b/ui/base/ime/ohos/input_method_ohos.cc
 new file mode 100644
-index 0000000000..63c00cf96c
+index 0000000000..f0f52cd448
 --- /dev/null
 +++ b/ui/base/ime/ohos/input_method_ohos.cc
-@@ -0,0 +1,1769 @@
+@@ -0,0 +1,1778 @@
 +// Copyright (c) 2024 Huawei Device Co., Ltd. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4387,6 +4404,15 @@ index 0000000000..63c00cf96c
 +}
 +
 +void InputMethodOHOS::SetVirtualKeyboardBoundsTask(int32_t keyboard_height) {
++  // A tab switch can detach the client before ArkUI reports the hide.
++  // Clear the window's occlusion even when there is no focused client.
++  if (keyboard_height <= 0) {
++    if (last_keyboard_height_ != 0) {
++      last_keyboard_height_ = 0;
++      InputMethodBase::SetVirtualKeyboardBounds(gfx::Rect());
++    }
++    return;
++  }
 +  if (!GetTextInputClient()) {
 +    LOG(ERROR) << "[InputMethodOHOS::SetVirtualKeyboardBoundsTask] "
 +                  "GetTextInputClient is nullptr";
@@ -16728,10 +16754,10 @@ index 0000000000..e778b73565
 +#endif  // UI_OZONE_PLATFORM_OHOS_HOST_OHOS_POPUP_H_
 diff --git a/ui/ozone/platform/ohos/host/ohos_screen.cc b/ui/ozone/platform/ohos/host/ohos_screen.cc
 new file mode 100644
-index 0000000000..acde7aac24
+index 0000000000..95f8a400dc
 --- /dev/null
 +++ b/ui/ozone/platform/ohos/host/ohos_screen.cc
-@@ -0,0 +1,618 @@
+@@ -0,0 +1,629 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -16763,8 +16789,9 @@ index 0000000000..acde7aac24
 +
 +#include "ui/ozone/platform/ohos/host/ohos_screen.h"
 +
-+#include <string_view>
++#include <algorithm>
 +#include <cmath>
++#include <string_view>
 +#include <vector>
 +
 +#include "base/command_line.h"
@@ -16779,6 +16806,7 @@ index 0000000000..acde7aac24
 +#include "ui/aura/screen_ozone.h"
 +#include "ui/display/display_finder.h"
 +#include "ui/display/screen.h"
++#include "ui/display/types/display_constants.h"
 +#include "ui/display/util/display_util.h"
 +#include "ui/gfx/geometry/dip_util.h"
 +#include "ui/gfx/display_color_spaces.h"
@@ -16949,7 +16977,9 @@ index 0000000000..acde7aac24
 +
 +bool OhosScreen::ConvertDisplay(ohos::adapter::OhosDisplay& ohos_display,
 +                                display::Display& dst_display) {
-+  dst_display.set_id(ohos_display.id);
++  // Never inherit the previous panel's output spaces when enumerating
++  // multiple displays or replacing the folded panel.
++  dst_display = display::Display(ohos_display.id);
 +
 +  gfx::Rect configRect = GetDisplayBounds();
 +  if (configRect.size() == kOhosDisplaySize) {
@@ -17007,16 +17037,19 @@ index 0000000000..acde7aac24
 +    }
 +    OH_NativeDisplayManager_DestroyDisplay(hdr_info);
 +  }
-+  if (supports_pq && base::CommandLine::ForCurrentProcess()->HasSwitch(
-+                         "ohos-enable-hdr")) {
++  // Use both reports for this display before making a synchronous brightness
++  // query. An SDR display does not need a trip back to ArkTS.
++  if ((supports_pq || ohos_display.supports_hdr10) &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-enable-hdr")) {
 +    const auto brightness = ohos::adapter::ScreenAdapter::GetInstance()
 +                                .GetDisplayBrightness(ohos_display.id);
-+    VLOG(1) << "[OHOS HDR] sdr_nits=" << brightness.sdr_nits
-+              << " current_headroom=" << brightness.current_headroom
-+              << " max_headroom=" << brightness.max_headroom
-+              << " supports_p3=" << brightness.supports_p3;
++    VLOG(1) << "[OHOS HDR] display=" << ohos_display.id
++            << " sdr_nits=" << brightness.sdr_nits
++            << " current_headroom=" << brightness.current_headroom
++            << " max_headroom=" << brightness.max_headroom
++            << " supports_p3=" << brightness.supports_p3;
 +    if (std::isfinite(brightness.sdr_nits) && brightness.sdr_nits > 0 &&
-+        std::isfinite(brightness.max_headroom) && brightness.max_headroom > 1) {
++        std::isfinite(brightness.max_headroom) && brightness.max_headroom >= 1.f) {
 +      gfx::DisplayColorSpaces spaces;
 +      const auto pq = gfx::ColorSpace::CreateHDR10();
 +      if (brightness.supports_p3) {
@@ -17035,7 +17068,11 @@ index 0000000000..acde7aac24
 +            viz::SinglePlaneFormat::kRGBA_1010102);
 +      }
 +      spaces.SetSDRMaxLuminanceNits(brightness.sdr_nits);
-+      spaces.SetHDRMaxLuminanceRelative(brightness.max_headroom);
++      // An HDR-capable display can temporarily report no headroom at the
++      // current brightness. Keep the capability stable as on Android.
++      spaces.SetHDRMaxLuminanceRelative(
++          std::max(brightness.max_headroom,
++                   display::kMinHDRCapableMaxLuminanceRelative));
 +      dst_display.SetColorSpaces(spaces);
 +      dst_display.set_color_depth(30);
 +      dst_display.set_depth_per_component(10);
