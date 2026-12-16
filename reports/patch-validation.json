@@ -1,7 +1,7 @@
 {
   "revision": "566635fe3ce2912169a6ca76a00a7ee1d8e400e9",
-  "modified_files": 1117,
-  "added_files": 870,
+  "modified_files": 1119,
+  "added_files": 872,
   "deleted_files": 0,
   "replay_matches_worktree": true,
   "patches": [
@@ -47,13 +47,13 @@
     },
     {
       "name": "0009-ohos-chrome-platform.patch",
-      "files": 450,
-      "sha256": "8ffdd22e9265af30031dcc62d8d848a8605f2854333072418f468f0594647cd9"
+      "files": 451,
+      "sha256": "487a4d12d2d0f78a215677286a8d60854124fcf3a49428a270039343f023d34f"
     },
     {
       "name": "0010-ohos-shared-components.patch",
-      "files": 715,
-      "sha256": "b5e9de68e45318a743ce250673936ef32e8dcb508ba7a33c53733d8ced1cd3f6"
+      "files": 718,
+      "sha256": "cc12f32334243ecf2bc66e1fdcb326852253d4b99cafec07ffbc5e76de78ede4"
     }
   ]
 }

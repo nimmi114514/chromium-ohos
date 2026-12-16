@@ -127357,6 +127357,28 @@ index 0000000000..d9b6aa092b
 +}
 +
 +}  // namespace device
+diff --git a/extensions/browser/BUILD.gn b/extensions/browser/BUILD.gn
+index b1b2edd450..08c76e8544 100644
+--- a/extensions/browser/BUILD.gn
++++ b/extensions/browser/BUILD.gn
+@@ -612,6 +612,17 @@ source_set("browser_sources") {
+     "zipfile_installer.h",
+   ]
+ 
++  if (is_ohos) {
++    sources += [
++      "unpacked_extension_access_ohos.cc",
++      "unpacked_extension_access_ohos.h",
++    ]
++    libs = [
++      "ohfileshare",
++      "ohfileuri",
++    ]
++  }
++
+   deps = [
+     ":cws_item_service_proto",
+     "//base",
 diff --git a/extensions/browser/api/networking_private/networking_private_delegate_factory.cc b/extensions/browser/api/networking_private/networking_private_delegate_factory.cc
 index fa5031aec6..fc380d0b91 100644
 --- a/extensions/browser/api/networking_private/networking_private_delegate_factory.cc
@@ -127438,6 +127460,161 @@ index 0000000000..9737b08d34
 +}
 +
 +}  // namespace extensions
+diff --git a/extensions/browser/unpacked_extension_access_ohos.cc b/extensions/browser/unpacked_extension_access_ohos.cc
+new file mode 100644
+index 0000000000..1c04b6e5d7
+--- /dev/null
++++ b/extensions/browser/unpacked_extension_access_ohos.cc
+@@ -0,0 +1,73 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "extensions/browser/unpacked_extension_access_ohos.h"
++
++#include <filemanagement/file_uri/oh_file_uri.h>
++#include <filemanagement/fileshare/oh_file_share.h>
++
++#include <cstring>
++#include <memory>
++
++#include "base/files/file_path.h"
++#include "base/logging.h"
++#include "base/memory/free_deleter.h"
++#include "base/numerics/safe_conversions.h"
++
++namespace extensions {
++
++void UpdateUnpackedDirectoryAccess(const base::FilePath& path,
++                                   UnpackedDirectoryAccess action) {
++  // Only public document directories need a picker grant. In particular,
++  // leave internal extensions and unpacked ZIPs in the app sandbox alone.
++  if (!path.value().starts_with("/storage/") || path.ReferencesParent()) {
++    return;
++  }
++
++  // Use the system's document URI (including its authority and escaping),
++  // not a generic browser file URL. No ArkUI callback on browser startup.
++  char* uri = nullptr;
++  const auto status = OH_FileUri_GetUriFromPath(
++      path.value().c_str(), base::checked_cast<unsigned int>(path.value().size()),
++      &uri);
++  std::unique_ptr<char, base::FreeDeleter> scoped_uri(uri);
++  if (status != ERR_OK || !uri) {
++    LOG(WARNING) << "Unpacked extension directory URI error: " << status;
++    return;
++  }
++
++  const FileShare_PolicyInfo policy = {
++      uri, base::checked_cast<unsigned int>(std::strlen(uri)), READ_MODE};
++  const bool persist = action == UnpackedDirectoryAccess::kPersist;
++  if (persist) {
++    // Reload also runs UnpackedInstaller, but an activated grant cannot
++    // itself be persisted again without a new picker selection.
++    bool* granted = nullptr;
++    unsigned int size = 0;
++    const auto check =
++        OH_FileShare_CheckPersistentPermission(&policy, 1, &granted, &size);
++    std::unique_ptr<bool, base::FreeDeleter> scoped_grant(granted);
++    if (check == ERR_OK && size == 1 && granted && *granted) {
++      return;
++    }
++  }
++
++  FileShare_PolicyErrorResult* errors = nullptr;
++  unsigned int count = 0;
++  const auto result = persist
++      ? OH_FileShare_PersistPermission(&policy, 1, &errors, &count)
++      : OH_FileShare_ActivatePermission(&policy, 1, &errors, &count);
++  if (result != ERR_OK) {
++    // A temporary picker grant may still be usable. Let the normal manifest
++    // loader decide, including when the user has moved or deleted the files.
++    LOG(WARNING) << "Unpacked extension directory "
++                 << (persist ? "persist" : "activate") << " error: " << result
++                 << ", policy: " << (errors && count ? errors->code : -1);
++  }
++  if (errors) {
++    OH_FileShare_ReleasePolicyErrorResult(errors, count);
++  }
++}
++
++}  // namespace extensions
+diff --git a/extensions/browser/unpacked_extension_access_ohos.h b/extensions/browser/unpacked_extension_access_ohos.h
+new file mode 100644
+index 0000000000..0a8ee44f34
+--- /dev/null
++++ b/extensions/browser/unpacked_extension_access_ohos.h
+@@ -0,0 +1,22 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef EXTENSIONS_BROWSER_UNPACKED_EXTENSION_ACCESS_OHOS_H_
++#define EXTENSIONS_BROWSER_UNPACKED_EXTENSION_ACCESS_OHOS_H_
++
++namespace base {
++class FilePath;
++}
++
++namespace extensions {
++
++// Preserve the original directory so edits, reloads and path-derived extension
++// IDs continue to work. Neither operation grants access to a new directory.
++enum class UnpackedDirectoryAccess { kPersist, kActivate };
++void UpdateUnpackedDirectoryAccess(const base::FilePath& path,
++                                   UnpackedDirectoryAccess action);
++
++}  // namespace extensions
++
++#endif  // EXTENSIONS_BROWSER_UNPACKED_EXTENSION_ACCESS_OHOS_H_
+diff --git a/extensions/browser/unpacked_installer.cc b/extensions/browser/unpacked_installer.cc
+index 642115f8e6..724663c459 100644
+--- a/extensions/browser/unpacked_installer.cc
++++ b/extensions/browser/unpacked_installer.cc
+@@ -54,6 +54,11 @@
+ #include "extensions/common/mojom/manifest.mojom-shared.h"
+ #include "extensions/common/permissions/permissions_data.h"
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "components/prefs/pref_service.h"
++#include "extensions/browser/unpacked_extension_access_ohos.h"
++#endif
++
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ using content::BrowserThread;
+@@ -408,6 +413,15 @@ void UnpackedInstaller::LoadWithFileAccessOnFileThread(int flags) {
+     return;
+   }
+ 
++#if BUILDFLAG(IS_OHOS)
++  // The directory picker grant is temporary. Save it on the file thread
++  // after validation, before reporting success to the extensions page.
++  if (!(flags & Extension::INSTALLED_VIA_CDP)) {
++    UpdateUnpackedDirectoryAccess(extension_path_,
++                                  UnpackedDirectoryAccess::kPersist);
++  }
++#endif
++
+   // Set priority explicitly to avoid unwanted task priority inheritance.
+   content::GetUIThreadTaskRunner({base::TaskPriority::USER_BLOCKING})
+       ->PostTask(FROM_HERE,
+@@ -457,6 +471,15 @@ void UnpackedInstaller::InstallExtension() {
+                              kInstallFlagInstallImmediately,
+                              std::move(ruleset_install_prefs_));
+ 
++#if BUILDFLAG(IS_OHOS)
++  // Closing the last OHOS window can end the process before the delayed
++  // preferences write. Queue the install record now, alongside the grant.
++  if (extension()->location() == mojom::ManifestLocation::kUnpacked &&
++      !installed_via_cdp_) {
++    prefs->pref_service()->CommitPendingWrite();
++  }
++#endif
++
+   // Record metrics here since the registry would contain the extension by now.
+   ExtensionsBrowserClient::Get()
+       ->RecordCommandLineMetricsOnUnpackedInstallation(browser_context_,
 diff --git a/extensions/common/api/_api_features.json b/extensions/common/api/_api_features.json
 index 84034e36de..7d6383617c 100644
 --- a/extensions/common/api/_api_features.json
@@ -127779,47 +127956,6 @@ index 7b4e22d1f7..76ef47f8a5 100644
      MACOSX_PLATFORM,
      WIN_PLATFORM,
      DESKTOP_ANDROID_PLATFORM,
-diff --git a/extensions/common/file_util.cc b/extensions/common/file_util.cc
-index 504d383942..cb39f07ade 100644
---- a/extensions/common/file_util.cc
-+++ b/extensions/common/file_util.cc
-@@ -43,9 +43,15 @@
- #include "extensions/common/manifest_handlers/default_locale_handler.h"
- #include "extensions/common/manifest_handlers/icons_handler.h"
- #include "extensions/strings/grit/extensions_strings.h"
-+#include "net/base/filename_util.h"
- #include "ui/base/l10n/l10n_util.h"
- #include "url/gurl.h"
- 
-+#if BUILDFLAG(IS_OHOS)
-+#include "ohos/adapter/permission_manager/permission_manager_adapter.h"
-+namespace ohos_permission = ohos::adapter::permission;
-+#endif
-+
- using extensions::mojom::ManifestLocation;
- 
- namespace extensions::file_util {
-@@ -331,7 +337,19 @@ std::optional<base::DictValue> LoadManifest(
-     *error = l10n_util::GetStringUTF8(IDS_EXTENSION_MANIFEST_UNREADABLE);
-     return std::nullopt;
-   }
--
-+#if BUILDFLAG(IS_OHOS)
-+  GURL file_url = net::FilePathToFileURL(extension_path);
-+  if (file_url.is_valid()) {
-+    ohos_permission::PermissionActivationResult activate_result =
-+      ohos_permission::PermissionManagerAdapter::ActivateFileAccessPersist(
-+          file_url.spec());
-+    if (activate_result !=
-+        ohos_permission::PermissionActivationResult::SUCCESS) {
-+      LOG(ERROR) << "The file exists, but activating file permissions failed, "
-+                 << "error code: " << static_cast<int32_t>(activate_result);
-+    }
-+  }
-+#endif
-   JSONFileValueDeserializer deserializer(manifest_path);
-   std::unique_ptr<base::Value> root(deserializer.Deserialize(nullptr, error));
-   if (!root.get()) {
 diff --git a/extensions/renderer/bindings/api_binding_util.cc b/extensions/renderer/bindings/api_binding_util.cc
 index 8ce0b539c8..6350c81281 100644
 --- a/extensions/renderer/bindings/api_binding_util.cc

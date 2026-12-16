@@ -3307,6 +3307,36 @@ index 83741c42d0..9a8ef26a39 100644
  // Returns whether the extension with `extension_id` is an unsupported
  // deprecated app (hosted app, legacy packaged app, or platform app) on
  // Windows/Mac/Linux.
+diff --git a/chrome/browser/extensions/installed_loader.cc b/chrome/browser/extensions/installed_loader.cc
+index 917fa87de2..1217439040 100644
+--- a/chrome/browser/extensions/installed_loader.cc
++++ b/chrome/browser/extensions/installed_loader.cc
+@@ -66,6 +66,10 @@
+ #include "extensions/common/permissions/permission_message_provider.h"
+ #include "extensions/common/permissions/permissions_data.h"
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "extensions/browser/unpacked_extension_access_ohos.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chrome/browser/ash/profiles/profile_helper.h"
+ #include "components/user_manager/user.h"
+@@ -380,6 +384,14 @@ void InstalledLoader::LoadAllExtensions(Profile* profile) {
+       // thread.
+       base::ScopedAllowBlocking allow_blocking;
+ 
++#if BUILDFLAG(IS_OHOS)
++      // Even PathExists(manifest.json) needs the directory grant.
++      if (info.extension_location == mojom::ManifestLocation::kUnpacked) {
++        UpdateUnpackedDirectoryAccess(info.extension_path,
++                                      UnpackedDirectoryAccess::kActivate);
++      }
++#endif
++
+       std::u16string error;
+       scoped_refptr<const Extension> extension(
+           file_util::LoadExtension(info.extension_path, info.extension_location,
 diff --git a/chrome/browser/feedback/BUILD.gn b/chrome/browser/feedback/BUILD.gn
 index 9159fe65b6..7a307127be 100644
 --- a/chrome/browser/feedback/BUILD.gn
