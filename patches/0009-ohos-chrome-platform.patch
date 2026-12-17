@@ -5798,6 +5798,63 @@ index 94984d02f9..f297039c21 100644
    if (!GetLocalStatePrefs() || !GetPrefs() || !availability_provider) {
      return false;
    }
+diff --git a/chrome/browser/password_manager/chrome_webauthn_credentials_delegate.cc b/chrome/browser/password_manager/chrome_webauthn_credentials_delegate.cc
+index f58979e84c..b4aaa82817 100644
+--- a/chrome/browser/password_manager/chrome_webauthn_credentials_delegate.cc
++++ b/chrome/browser/password_manager/chrome_webauthn_credentials_delegate.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/password_manager/chrome_webauthn_credentials_delegate.h"
++#include "content/public/browser/phone_passkey_offer.h"
+ 
+ #include <optional>
+ 
+@@ -66,6 +67,34 @@ void ChromeWebAuthnCredentialsDelegate::LaunchSecurityKeyOrHybridFlow() {
+   if (!authenticator_delegate) {
+     return;
+   }
++  // A conditional request can offer HarmonyOS only after an explicit click.
++  // Preserve the current offer on dismissal, and never reuse a stale request.
++  auto* chooser = content::PhonePasskeyChooser::For(web_contents_);
++  auto* offer = content::PhonePasskeyOffer::For(frame_host_);
++  if (offer && chooser) {
++    using Destination = content::PhonePasskeyChooser::Destination;
++    offer->picker = chooser->Choose(
++        web_contents_, authenticator_delegate->dialog_model()->relying_party_id,
++        false, true, false, security_key_or_hybrid_flow_available_.value(),
++        base::BindOnce([](base::WeakPtr<ChromeWebAuthnCredentialsDelegate> self,
++                          base::UnguessableToken token, Destination choice) {
++          if (!self)
++            return;
++          auto* current = content::PhonePasskeyOffer::For(self->frame_host_);
++          if (!current || current->token() != token)
++            return;
++          current->picker.RunAndReset();
++          if (choice == Destination::kSystem) {
++            current->Select(token);
++          } else if (choice == Destination::kExternal) {
++            auto* request = AuthenticatorRequestScheduler::GetRequestDelegate(
++                self->web_contents_);
++            if (request)
++              request->dialog_controller()->TransitionToModalWebAuthnRequest();
++          }
++        }, weak_ptr_factory_.GetWeakPtr(), offer->token()));
++    return;
++  }
+   authenticator_delegate->dialog_controller()
+       ->TransitionToModalWebAuthnRequest();
+ #else
+@@ -201,7 +230,8 @@ void ChromeWebAuthnCredentialsDelegate::OnStepTransition() {
+ 
+ bool ChromeWebAuthnCredentialsDelegate::IsSecurityKeyOrHybridFlowAvailable()
+     const {
+-  return security_key_or_hybrid_flow_available_.value();
++  return content::PhonePasskeyOffer::For(frame_host_) ||
++         security_key_or_hybrid_flow_available_.value();
+ }
+ 
+ void ChromeWebAuthnCredentialsDelegate::RequestNotificationWhenPasskeysReady(
 diff --git a/chrome/browser/password_manager/password_manager_util_ohos.cc b/chrome/browser/password_manager/password_manager_util_ohos.cc
 new file mode 100644
 index 0000000000..4a62d4375d
@@ -14708,6 +14765,549 @@ index f034c76d51..719637dc5e 100644
      public += [
        "deprecated_apps_dialog_view.h",
        "force_installed_deprecated_apps_dialog_view.h",
+diff --git a/chrome/browser/ui/views/webauthn/authenticator_gpm_pin_view.cc b/chrome/browser/ui/views/webauthn/authenticator_gpm_pin_view.cc
+index 31962acfce..e7a8d2e5c5 100644
+--- a/chrome/browser/ui/views/webauthn/authenticator_gpm_pin_view.cc
++++ b/chrome/browser/ui/views/webauthn/authenticator_gpm_pin_view.cc
+@@ -11,6 +11,7 @@
+ #include "base/functional/bind.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/strings/string_util.h"
++#include "build/build_config.h"
+ #include "chrome/browser/ui/views/webauthn/pin_textfield.h"
+ #include "chrome/browser/ui/views/webauthn/reveal_button_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -40,6 +41,11 @@ AuthenticatorGPMPinView::AuthenticatorGPMPinView(
+ 
+   auto pin_textfield = std::make_unique<PinTextfield>(pin_digits_count);
+   pin_textfield->SetController(this);
++#if BUILDFLAG(IS_OHOS)
++  pin_textfield->SetImeInputCallback(base::BindRepeating(
++      &AuthenticatorGPMPinView::OnPinInput, weak_ptr_factory_.GetWeakPtr(),
++      /*printable=*/true));
++#endif
+   pin_textfield->GetViewAccessibility().SetName(
+       delegate_->GetPinAccessibleName());
+   if (!pin_accessible_description.empty()) {
+@@ -69,8 +75,6 @@ bool AuthenticatorGPMPinView::HandleKeyEvent(views::Textfield* textfield,
+     return false;
+   }
+ 
+-  base::WeakPtr<AuthenticatorGPMPinView> weak_this =
+-      weak_ptr_factory_.GetWeakPtr();
+   bool pin_changed = false;
+   char16_t c = event.GetCharacter();
+   bool is_digit = base::IsAsciiDigit(c);
+@@ -80,13 +84,21 @@ bool AuthenticatorGPMPinView::HandleKeyEvent(views::Textfield* textfield,
+     pin_changed = pin_textfield_->RemoveDigit();
+   }
+ 
++  OnPinInput(base::IsAsciiPrintable(c), is_digit, pin_changed);
++  return true;
++}
++
++void AuthenticatorGPMPinView::OnPinInput(bool printable,
++                                         bool is_digit,
++                                         bool pin_changed) {
+   if (pin_changed) {
++    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+     delegate_->OnPinChanged(pin_textfield_->GetPin());
+ 
+     // The view might be destroyed in `OnPinChanged` (e.g. after typing last
+     // digit during UV).
+     if (!weak_this) {
+-      return true;
++      return;
+     }
+ 
+     // Pin textfield accessibility label contains information about the
+@@ -97,11 +109,9 @@ bool AuthenticatorGPMPinView::HandleKeyEvent(views::Textfield* textfield,
+ 
+   // This might result in recreating this view if the hint visibility changes,
+   // hence it should be the last call in this function.
+-  if (base::IsAsciiPrintable(c)) {
++  if (printable) {
+     delegate_->PinCharTyped(is_digit);
+   }
+-
+-  return true;
+ }
+ 
+ void AuthenticatorGPMPinView::OnRevealButtonClicked() {
+diff --git a/chrome/browser/ui/views/webauthn/authenticator_gpm_pin_view.h b/chrome/browser/ui/views/webauthn/authenticator_gpm_pin_view.h
+index 925fc026da..59d770b6f9 100644
+--- a/chrome/browser/ui/views/webauthn/authenticator_gpm_pin_view.h
++++ b/chrome/browser/ui/views/webauthn/authenticator_gpm_pin_view.h
+@@ -50,6 +50,7 @@ class AuthenticatorGPMPinView : public views::View,
+   bool HandleKeyEvent(views::Textfield* sender,
+                       const ui::KeyEvent& key_event) override;
+ 
++  void OnPinInput(bool printable, bool is_digit, bool pin_changed);
+   void OnRevealButtonClicked();
+ 
+   const raw_ptr<Delegate> delegate_;
+diff --git a/chrome/browser/ui/views/webauthn/authenticator_qr_centered_view.cc b/chrome/browser/ui/views/webauthn/authenticator_qr_centered_view.cc
+index 0725221149..b35d9cf538 100644
+--- a/chrome/browser/ui/views/webauthn/authenticator_qr_centered_view.cc
++++ b/chrome/browser/ui/views/webauthn/authenticator_qr_centered_view.cc
+@@ -8,6 +8,9 @@
+ #include <string>
+ 
+ #include "base/check.h"
++#include "base/task/bind_post_task.h"
++#include "device/fido/cable/phone_cable.h"
++#include "ohos/adapter/device_user_auth/device_user_auth.h"
+ #include "base/containers/span.h"
+ #include "base/memory/raw_ptr.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+@@ -25,9 +28,7 @@
+ #include "ui/views/layout/layout_provider.h"
+ #include "ui/views/view.h"
+ 
+-namespace {
+-
+-}  // namespace
++using ScanAdapter = ohos::adapter::device_user_auth::DeviceUserAuthAdapter;
+ 
+ AuthenticatorQrCenteredView::AuthenticatorQrCenteredView(
+     const std::string& qr_string,
+@@ -69,10 +70,87 @@ AuthenticatorQrCenteredView::AuthenticatorQrCenteredView(
+   CHECK(qr_code.has_value());
+ 
+   qr_code_image_->SetImage(ui::ImageModel::FromImageSkia(qr_code.value()));
+-  qr_code_image_->SetVisible(true);
++  if (ScanAdapter::SupportsHybrid() && qr_string.starts_with("FIDO:/")) {
++    // The web-modal widget measures its sheet before BLE starts. Keep the
++    // image's full quiet zone and height while the status control is shown.
++    // Otherwise the widget clips the QR to a single button-height strip.
++    SetPreferredSize(gfx::Size(qr_size + qr_margin, qr_size + qr_margin));
++    qr_string_ = qr_string;
++    qr_code_image_->SetVisible(false);
++    scan_status_ = AddChildView(std::make_unique<views::MdTextButton>(
++        base::BindRepeating(&AuthenticatorQrCenteredView::StartScan,
++                            weak_.GetWeakPtr()), u"正在启动蓝牙扫描…"));
++    scan_status_->SetEnabled(false);
++  }
++}
++
++AuthenticatorQrCenteredView::~AuthenticatorQrCenteredView() {
++  StopScan();
++}
++
++void AuthenticatorQrCenteredView::AddedToWidget() {
++  if (IsDrawn())
++    StartScan();
++}
++
++void AuthenticatorQrCenteredView::RemovedFromWidget() {
++  StopScan();
+ }
+ 
+-AuthenticatorQrCenteredView::~AuthenticatorQrCenteredView() = default;
++void AuthenticatorQrCenteredView::VisibilityChanged(views::View*, bool visible) {
++  if (visible && IsDrawn())
++    StartScan();
++  else
++    StopScan();
++}
++
++void AuthenticatorQrCenteredView::StopScan() {
++  if (scan_)
++    ScanAdapter::StopScan(std::exchange(scan_, 0));
++}
++
++void AuthenticatorQrCenteredView::StartScan() {
++  if (!scan_status_ || !IsDrawn() || (scan_ && !scan_status_->GetEnabled()))
++    return;
++  StopScan();
++  static int next_scan = 0;
++  scan_ = ++next_scan;
++  qr_code_image_->SetVisible(false);
++  scan_status_->SetText(u"正在启动蓝牙扫描…");
++  scan_status_->SetEnabled(false);
++  scan_status_->SetVisible(true);
++  device::cablev2::phone::BindSheet(scan_, qr_string_);
++  auto deliver = base::BindPostTaskToCurrentDefault(base::BindRepeating(
++      &AuthenticatorQrCenteredView::OnScan, weak_.GetWeakPtr(), scan_));
++  ScanAdapter::Scan(scan_, [deliver](std::string value) {
++    deliver.Run(std::move(value));
++  });
++}
++
++void AuthenticatorQrCenteredView::OnScan(int scan, std::string value) {
++  if (scan != scan_ || !IsDrawn())
++    return;
++  if (value.size() == 40) {
++    if (qr_code_image_->GetVisible())
++      device::cablev2::phone::OnServiceData(scan, value);
++    return;
++  }
++  if (value == "scanning") {
++    device::cablev2::phone::BindSheet(scan, qr_string_);
++    scan_status_->SetVisible(false);
++    qr_code_image_->SetVisible(true);
++    return;
++  }
++  if (value == "starting")
++    return;
++  StopScan();
++  qr_code_image_->SetVisible(false);
++  scan_status_->SetText(value == "off" ? u"请打开蓝牙后重试" :
++      value == "denied" ? u"请允许蓝牙权限后重试" :
++      value == "expired" ? u"扫描已超时，点击重试" : u"蓝牙扫描失败，点击重试");
++  scan_status_->SetEnabled(true);
++  scan_status_->SetVisible(true);
++}
+ 
+ BEGIN_METADATA(AuthenticatorQrCenteredView)
+ END_METADATA
+diff --git a/chrome/browser/ui/views/webauthn/authenticator_qr_centered_view.h b/chrome/browser/ui/views/webauthn/authenticator_qr_centered_view.h
+index 68925d013c..f3564bef0a 100644
+--- a/chrome/browser/ui/views/webauthn/authenticator_qr_centered_view.h
++++ b/chrome/browser/ui/views/webauthn/authenticator_qr_centered_view.h
+@@ -8,6 +8,8 @@
+ #include <string>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "ui/views/controls/button/md_text_button.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/views/controls/image_view.h"
+@@ -30,7 +32,18 @@ class AuthenticatorQrCenteredView : public views::View {
+       delete;
+ 
+  private:
++  void VisibilityChanged(views::View*, bool) override;
++  void AddedToWidget() override;
++  void RemovedFromWidget() override;
++  void StartScan();
++  void StopScan();
++  void OnScan(int scan, std::string value);
++
+   raw_ptr<views::ImageView> qr_code_image_;
++  raw_ptr<views::MdTextButton> scan_status_ = nullptr;
++  std::string qr_string_;
++  int scan_ = 0;
++  base::WeakPtrFactory<AuthenticatorQrCenteredView> weak_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_WEBAUTHN_AUTHENTICATOR_QR_CENTERED_VIEW_H_
+diff --git a/chrome/browser/ui/views/webauthn/ohos_passkey_picker.h b/chrome/browser/ui/views/webauthn/ohos_passkey_picker.h
+new file mode 100644
+index 0000000000..85e2fd3802
+--- /dev/null
++++ b/chrome/browser/ui/views/webauthn/ohos_passkey_picker.h
+@@ -0,0 +1,144 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_WEBAUTHN_OHOS_PASSKEY_PICKER_H_
++#define CHROME_BROWSER_UI_VIEWS_WEBAUTHN_OHOS_PASSKEY_PICKER_H_
++
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/passwords/ui_utils.h"
++#include "chrome/browser/ui/views/webauthn/authenticator_request_sheet_view.h"
++#include "chrome/browser/ui/views/webauthn/hover_list_view.h"
++#include "chrome/browser/ui/webauthn/sheet_models.h"
++#include "chrome/grit/browser_resources.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/strings/grit/components_strings.h"
++#include "components/vector_icons/vector_icons.h"
++#include "content/public/browser/phone_passkey_offer.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/models/dialog_model.h"
++#include "ui/color/color_id.h"
++#include "ui/views/bubble/bubble_dialog_model_host.h"
++
++namespace ohos_passkey_picker {
++
++using Destination = content::PhonePasskeyChooser::Destination;
++using Select = base::RepeatingCallback<void(Destination)>;
++
++// Provider discovery runs before the authenticator mechanisms are enumerated.
++// Use the same sheet and hover list as the subsequent Chromium device picker,
++// without inventing credentials or adding synthetic devices to the request.
++class SheetModel final : public AuthenticatorSheetModelBase {
++ public:
++  SheetModel(AuthenticatorRequestDialogModel* model, bool create)
++      : AuthenticatorSheetModelBase(model),
++        title_(l10n_util::GetStringFUTF16(
++            create ? IDS_WEBAUTHN_CREATE_PASSKEY_CHOOSE_DEVICE_TITLE
++                   : IDS_WEBAUTHN_CHOOSE_PASSKEY_FOR_RP_TITLE,
++            GetRelyingPartyIdStringTitle(model))) {
++    lottie_illustrations_.emplace(IDR_WEBAUTHN_PASSKEY_LIGHT,
++                                  IDR_WEBAUTHN_PASSKEY_DARK);
++  }
++
++  std::u16string GetStepTitle() const override { return title_; }
++  std::u16string GetStepDescription() const override { return {}; }
++
++ private:
++  const std::u16string title_;
++};
++
++class Providers final : public HoverListModel {
++ public:
++  Providers(bool google, bool external, Select select)
++      : select_(std::move(select)) {
++    rows_.push_back({Destination::kSystem, u"鸿蒙系统通行密钥",
++                     &vector_icons::kFingerprintIcon});
++    if (google) {
++      rows_.push_back({Destination::kBrowser,
++                       l10n_util::GetStringUTF16(
++                           IDS_WEBAUTHN_SOURCE_GOOGLE_PASSWORD_MANAGER),
++                       &GooglePasswordManagerVectorIcon()});
++    }
++    if (external) {
++      rows_.push_back({Destination::kExternal,
++                       l10n_util::GetStringUTF16(
++                           IDS_WEBAUTHN_PASSKEY_PHONE_TABLET_OR_SECURITY_KEY_LABEL),
++                       &vector_icons::kDevicesIcon});
++    }
++  }
++
++  std::vector<int> GetButtonTags() const override {
++    std::vector<int> tags;
++    for (size_t i = 0; i < rows_.size(); ++i)
++      tags.push_back(static_cast<int>(i));
++    return tags;
++  }
++  size_t GetPreferredItemCount() const override { return rows_.size(); }
++  bool IsButtonEnabled(int tag) const override { return true; }
++  std::u16string GetItemText(int tag) const override { return rows_.at(tag).name; }
++  std::u16string GetDescriptionText(int tag) const override { return {}; }
++  ui::ImageModel GetItemIcon(int tag) const override {
++    return ui::ImageModel::FromVectorIcon(*rows_.at(tag).icon, ui::kColorIcon, 24);
++  }
++  void OnListItemSelected(int tag) override {
++    select_.Run(rows_.at(tag).destination);
++  }
++
++ private:
++  struct Row {
++    Destination destination;
++    std::u16string name;
++    const gfx::VectorIcon* icon;  // Static vector resources.
++  };
++  std::vector<Row> rows_;
++  Select select_;
++};
++
++class Sheet final : public AuthenticatorRequestSheetView {
++ public:
++  Sheet(AuthenticatorRequestDialogModel* model, bool create,
++        bool google, bool external, Select select)
++      : AuthenticatorRequestSheetView(std::make_unique<SheetModel>(model, create)),
++        google_(google), external_(external), select_(std::move(select)) {}
++
++ private:
++  std::pair<std::unique_ptr<views::View>, AutoFocus>
++  BuildStepSpecificContent() override {
++    return {std::make_unique<HoverListView>(
++                std::make_unique<Providers>(google_, external_, select_)),
++            AutoFocus::kYes};
++  }
++
++  const bool google_;
++  const bool external_;
++  Select select_;
++};
++
++inline std::unique_ptr<ui::DialogModel> Build(
++    AuthenticatorRequestDialogModel* model, bool create, bool google,
++    bool external, Select select) {
++  using Host = views::BubbleDialogModelHost;
++  auto sheet = std::make_unique<Sheet>(model, create, google, external, select);
++  sheet->ReInitChildViews();
++  auto title = sheet->model()->GetStepTitle();
++  auto* focus = sheet->GetInitiallyFocusedView();
++  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kProviderList);
++  return ui::DialogModel::Builder()
++      .SetAccessibleTitle(std::move(title))
++      .AddCustomField(std::make_unique<Host::CustomView>(
++          std::move(sheet), Host::FieldType::kMenuItem, focus), kProviderList)
++      .SetInitiallyFocusedField(kProviderList)
++      .AddCancelButton(base::DoNothing(), ui::DialogModel::Button::Params()
++          .SetLabel(l10n_util::GetStringUTF16(IDS_CANCEL))
++          .SetStyle(ui::ButtonStyle::kTonal))
++      .SetDialogDestroyingCallback(base::BindOnce(select, Destination::kCancel))
++      .Build();
++}
++
++}  // namespace ohos_passkey_picker
++#endif  // CHROME_BROWSER_UI_VIEWS_WEBAUTHN_OHOS_PASSKEY_PICKER_H_
+diff --git a/chrome/browser/ui/views/webauthn/pin_textfield.cc b/chrome/browser/ui/views/webauthn/pin_textfield.cc
+index a2f1d58648..ee1d84a5ab 100644
+--- a/chrome/browser/ui/views/webauthn/pin_textfield.cc
++++ b/chrome/browser/ui/views/webauthn/pin_textfield.cc
+@@ -12,11 +12,13 @@
+ #include "base/check_op.h"
+ #include "base/i18n/rtl.h"
+ #include "base/strings/strcat.h"
++#include "base/strings/string_util.h"
+ #include "cc/paint/paint_flags.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "third_party/skia/include/core/SkPath.h"
+ #include "third_party/skia/include/core/SkRRect.h"
+ #include "ui/accessibility/ax_enums.mojom.h"
++#include "ui/base/ime/text_input_mode.h"
+ #include "ui/base/ime/text_input_type.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/color/color_id.h"
+@@ -76,6 +78,42 @@ PinTextfield::PinTextfield(int pin_digits_amount)
+ 
+ PinTextfield::~PinTextfield() = default;
+ 
++#if BUILDFLAG(IS_OHOS)
++void PinTextfield::SetImeInputCallback(ImeInputCallback callback) {
++  ime_input_callback_ = std::move(callback);
++}
++
++ui::TextInputMode PinTextfield::GetTextInputMode() const {
++  return ui::TEXT_INPUT_MODE_NUMERIC;
++}
++
++void PinTextfield::InsertText(const std::u16string& text,
++                              InsertTextCursorBehavior) {
++  // The OHOS keyboard commits text directly, without digit key events. The
++  // PIN lives in the cells, never in the inherited Textfield's edit buffer.
++  if (text.empty() || GetTextInputType() != ui::TEXT_INPUT_TYPE_PASSWORD) {
++    return;
++  }
++
++  // Never submit a partial PIN from a malformed or overlong commit.
++  const bool digits = std::ranges::all_of(
++      text, [](char16_t c) { return base::IsAsciiDigit(c); });
++  if (digits) {
++    if (text.size() > static_cast<size_t>(pin_digits_count_ - digits_typed_count_)) {
++      return;
++    }
++    for (char16_t c : text) {
++      AppendDigit(std::u16string(1, c));
++    }
++  }
++
++  // Entering the last digit or changing the hint can destroy this view.
++  if (auto callback = ime_input_callback_) {
++    callback.Run(/*is_digit=*/digits, /*pin_changed=*/digits);
++  }
++}
++#endif
++
+ bool PinTextfield::AppendDigit(std::u16string digit) {
+   if (disabled_) {
+     return false;
+diff --git a/chrome/browser/ui/views/webauthn/pin_textfield.h b/chrome/browser/ui/views/webauthn/pin_textfield.h
+index 3216211b2a..0e9d2b257e 100644
+--- a/chrome/browser/ui/views/webauthn/pin_textfield.h
++++ b/chrome/browser/ui/views/webauthn/pin_textfield.h
+@@ -9,6 +9,8 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/functional/callback.h"
++#include "build/build_config.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/render_text.h"
+@@ -39,6 +41,16 @@ class PinTextfield : public views::Textfield {
+   void SetObscured(bool obscured);
+   void SetDisabled(bool disabled);
+ 
++#if BUILDFLAG(IS_OHOS)
++  // Called once per IME commit, even if several digits arrive together.
++  using ImeInputCallback = base::RepeatingCallback<void(bool is_digit,
++                                                        bool pin_changed)>;
++  void SetImeInputCallback(ImeInputCallback callback);
++  ui::TextInputMode GetTextInputMode() const override;
++  void InsertText(const std::u16string& text,
++                  InsertTextCursorBehavior cursor_behavior) override;
++#endif
++
+   // views::View:
+   void OnPaint(gfx::Canvas* canvas) override;
+   gfx::Size CalculatePreferredSize(
+@@ -63,6 +75,10 @@ class PinTextfield : public views::Textfield {
+   // Updates text color based on the current state of `disabled_`.
+   void UpdateTextColor();
+ 
++#if BUILDFLAG(IS_OHOS)
++  ImeInputCallback ime_input_callback_;
++#endif
++
+   // Render text for each of the pin cells.
+   std::vector<std::unique_ptr<gfx::RenderText>> render_texts_;
+ 
+diff --git a/chrome/browser/ui/views/webauthn/pin_textfield_unittest.cc b/chrome/browser/ui/views/webauthn/pin_textfield_unittest.cc
+index 68146456eb..df12ee1287 100644
+--- a/chrome/browser/ui/views/webauthn/pin_textfield_unittest.cc
++++ b/chrome/browser/ui/views/webauthn/pin_textfield_unittest.cc
+@@ -7,6 +7,8 @@
+ #include <memory>
+ #include <string>
+ 
++#include "base/functional/bind.h"
++#include "build/build_config.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "ui/accessibility/ax_enums.mojom.h"
+ #include "ui/gfx/render_text.h"
+@@ -17,6 +19,49 @@ namespace {
+ 
+ using PinTextfieldTest = views::ViewsTestBase;
+ 
++#if BUILDFLAG(IS_OHOS)
++TEST_F(PinTextfieldTest, NumericPasswordImeCommits) {
++  PinTextfield field(6);
++  int changes = 0;
++  field.SetImeInputCallback(base::BindRepeating(
++      [](int* changes, bool is_digit, bool changed) {
++        EXPECT_EQ(is_digit, changed);
++        if (changed) {
++          ++*changes;
++        }
++      },
++      &changes));
++  ui::TextInputClient* client = &field;
++  EXPECT_EQ(client->GetTextInputType(), ui::TEXT_INPUT_TYPE_PASSWORD);
++  EXPECT_EQ(client->GetTextInputMode(), ui::TEXT_INPUT_MODE_NUMERIC);
++  auto commit = [client](const std::u16string& text) {
++    client->InsertText(text, ui::TextInputClient::InsertTextCursorBehavior::
++                                 kMoveCursorAfterText);
++  };
++
++  commit(u"0");
++  commit(u"12");
++  EXPECT_EQ(field.GetPin(), u"012");
++  EXPECT_EQ(changes, 2);
++  commit(u"3x4");
++  commit(u"3456");
++  EXPECT_EQ(field.GetPin(), u"012");
++  EXPECT_EQ(changes, 2);
++
++  EXPECT_TRUE(field.RemoveDigit());
++  commit(u"6789");
++  EXPECT_EQ(field.GetPin(), u"016789");
++  EXPECT_EQ(changes, 3);
++  EXPECT_TRUE(field.GetText().empty());
++
++  field.SetPin(u"");
++  field.SetDisabled(true);
++  commit(u"123456");
++  EXPECT_TRUE(field.GetPin().empty());
++  EXPECT_EQ(changes, 3);
++}
++#endif
++
+ TEST_F(PinTextfieldTest, AccessibleValue) {
+   auto pin_textfield =
+       std::make_unique<PinTextfield>(/* pin_digits_amount= */ 6);
 diff --git a/chrome/browser/ui/web_applications/web_app_browser_controller.cc b/chrome/browser/ui/web_applications/web_app_browser_controller.cc
 index 464c063a58..982658e125 100644
 --- a/chrome/browser/ui/web_applications/web_app_browser_controller.cc
@@ -16290,6 +16890,458 @@ index ad0cfcdfd9..14dfaf290d 100644
  
  namespace web_app {
  
+diff --git a/chrome/browser/webauthn/authenticator_request_dialog_controller.cc b/chrome/browser/webauthn/authenticator_request_dialog_controller.cc
+index cbcde9c6e6..f8ccbf0591 100644
+--- a/chrome/browser/webauthn/authenticator_request_dialog_controller.cc
++++ b/chrome/browser/webauthn/authenticator_request_dialog_controller.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/webauthn/authenticator_request_dialog_controller.h"
++#include "device/fido/cable/phone_cable.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -1100,6 +1101,12 @@ void AuthenticatorRequestDialogController::OnCableConnectingTimerComplete() {
+ 
+ void AuthenticatorRequestDialogController::EnsureBleAdapterIsPoweredAndContinue(
+     base::OnceClosure action) {
++  // On OHOS the QR sheet handles Bluetooth permission, power changes
++  // and retry. It withholds the QR until the scanner has started.
++  if (device::cablev2::phone::IsSupported() && model_->cable_qr_string) {
++    std::move(action).Run();
++    return;
++  }
+   after_ble_adapter_powered_ = std::move(action);
+   if (transport_availability_.ble_status ==
+       BleStatus::kPendingPermissionRequest) {
+diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+index 6c8b888328..5f572bce46 100644
+--- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
++++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+@@ -16,6 +16,13 @@
+ #include <vector>
+ 
+ #include "base/check.h"
++#include "chrome/browser/ui/views/webauthn/ohos_passkey_picker.h"
++#include "chrome/browser/webauthn/authenticator_request_scheduler.h"
++#include "components/constrained_window/constrained_window_views.h"
++#include "content/public/browser/phone_passkey_offer.h"
++#include "ohos/adapter/device_user_auth/device_user_auth.h"
++#include "ui/base/models/dialog_model.h"
++#include "ui/views/widget/widget.h"
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+@@ -130,6 +137,68 @@ using TransportAvailabilityInfo =
+ 
+ namespace {
+ 
++// The UI never receives the challenge, credential IDs or authenticator output.
++// Keep the chooser scoped to this tab and dismiss it when the request ends.
++class OhosPasskeyChooser final : public content::PhonePasskeyChooser {
++ public:
++  void Notify(content::WebContents* tab, const char* event) override {
++    ohos::adapter::device_user_auth::DeviceUserAuthAdapter::PasskeyNotice(event);
++  }
++
++  base::ScopedClosureRunner Choose(content::WebContents* tab,
++                                   const std::string& rp_id,
++                                   bool create,
++                                   bool system,
++                                   bool google,
++                                   bool external,
++                                   Reply reply) override {
++    auto* profile = Profile::FromBrowserContext(tab->GetBrowserContext());
++    if (create) {
++      google = google && profile->GetPrefs()->GetBoolean(
++          password_manager::prefs::kCredentialsEnableService) &&
++          profile->GetPrefs()->GetBoolean(
++              password_manager::prefs::kCredentialsEnablePasskeys);
++    } else if (google) {
++      auto* model = PasskeyModelFactory::GetForProfile(profile);
++      if (model && model->IsReady()) {
++        auto keys = model->GetPasskeys(
++            rp_id, webauthn::PasskeyModel::ShadowedCredentials::kExclude);
++        google = std::ranges::any_of(keys, [](const auto& credential) {
++          return !credential.hidden();
++        });
++      }
++    }
++    // Without a platform provider, leave device selection to Chromium.
++    if (!system || (!google && !external)) {
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(std::move(reply),
++              system ? Destination::kSystem : Destination::kBrowser));
++      return {};
++    }
++    auto finish = base::BindRepeating(
++        [](std::shared_ptr<Reply> reply, Destination choice) {
++          if (*reply) {
++            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++                FROM_HERE, base::BindOnce(std::move(*reply), choice));
++          }
++        }, std::make_shared<Reply>(std::move(reply)));
++    auto* request = AuthenticatorRequestScheduler::GetRequestDelegate(tab);
++    if (!request || request->dialog_model()->relying_party_id != rp_id) {
++      finish.Run(Destination::kCancel);
++      return {};
++    }
++    auto* widget = constrained_window::ShowWebModal(
++        ohos_passkey_picker::Build(request->dialog_model(), create, google,
++                                   external, finish),
++        tab);
++    return base::ScopedClosureRunner(base::BindOnce(
++        [](base::WeakPtr<views::Widget> widget) {
++          if (widget && !widget->IsClosed())
++            widget->Close();
++        }, widget->GetWeakPtr()));
++  }
++};
++
+ ChromeAuthenticatorRequestDelegate::TestObserver* g_observer = nullptr;
+ 
+ static constexpr char kGoogleRpId[] = "google.com";
+@@ -434,6 +503,11 @@ ChromeAuthenticatorRequestDelegate::ChromeAuthenticatorRequestDelegate(
+           GetRenderFrameHost())),
+       barrier_(
+           std::make_unique<UiReadinessBarrier>(this, dialog_model_.get())) {
++  auto* tab = content::WebContents::FromRenderFrameHost(render_frame_host);
++  if (tab && !content::PhonePasskeyChooser::For(tab)) {
++    content::PhonePasskeyChooser::Install(
++        tab, std::make_unique<OhosPasskeyChooser>());
++  }
+   dialog_model_->observers.AddObserver(this);
+   if (g_observer) {
+     g_observer->Created(this);
+@@ -710,6 +784,7 @@ void ChromeAuthenticatorRequestDelegate::ConfigureDiscoveries(
+     // Creating credentials in GPM can be disabled by policy, but get() is
+     // always allowed.
+     const bool enclave_create_enabled =
++        dialog_controller_->ui_presentation() != UIPresentation::kPasskeyUpgrade &&
+         profile()->GetPrefs()->GetBoolean(
+             password_manager::prefs::kCredentialsEnableService) &&
+         profile()->GetPrefs()->GetBoolean(
+diff --git a/chrome/browser/webauthn/enclave_manager.cc b/chrome/browser/webauthn/enclave_manager.cc
+index d902da5d4d..9cc8868727 100644
+--- a/chrome/browser/webauthn/enclave_manager.cc
++++ b/chrome/browser/webauthn/enclave_manager.cc
+@@ -57,6 +57,9 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/webauthn/enclave_manager_interface.h"
++#include "chrome/browser/webauthn/phone_gpm_uv.h"
++#include "ohos/adapter/device_user_auth/device_user_auth.h"
++#include "base/task/bind_post_task.h"
+ #include "chrome/browser/webauthn/proto/enclave_local_state.pb.h"
+ #include "chrome/browser/webauthn/unexportable_key_utils.h"
+ #include "chrome/browser/webauthn/webauthn_metrics_util.h"
+@@ -128,6 +131,30 @@ namespace enclave = device::enclave;
+ using trusted_vault::TrustedVaultKeyAndVersion;
+ using webauthn_pb::EnclaveLocalState;
+ 
++namespace chrome::phone_gpm {
++
++void Request(std::string operation, std::string alias, std::string data,
++             Reply callback) {
++  // AKI callbacks run on the ArkUI thread. Only resolve or dispose of the
++  // Chromium callback on its owning sequence, including the timeout path.
++  auto pending = std::make_shared<Reply>(std::move(callback));
++  auto deliver = base::BindRepeating(
++      [](std::shared_ptr<Reply> pending, std::string response) {
++        if (*pending)
++          std::move(*pending).Run(std::move(response));
++      }, pending);
++  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, base::BindOnce(deliver, std::string()), base::Seconds(90));
++  ohos::adapter::device_user_auth::DeviceUserAuthAdapter::VerifyPasskey(
++      base::Token::CreateRandom().ToString(), std::move(operation),
++      std::move(alias), std::move(data),
++      [reply = base::BindPostTaskToCurrentDefault(deliver)](std::string value) {
++        reply.Run(std::move(value));
++      });
++}
++
++}  // namespace chrome::phone_gpm
++
+ namespace {
+ 
+ std::string ToString(EnclaveManager::ActionForUMA action) {
+@@ -800,7 +827,7 @@ base::flat_set<GaiaId> GetGaiaIDs(
+ 
+ std::string UserVerifyingLabelToString(crypto::UserVerifyingKeyLabel label) {
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OHOS)
+   return label;
+ #else
+   return std::string("placeholder");
+@@ -810,7 +837,7 @@ std::string UserVerifyingLabelToString(crypto::UserVerifyingKeyLabel label) {
+ std::optional<crypto::UserVerifyingKeyLabel> UserVerifyingKeyLabelFromString(
+     std::string saved_label) {
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OHOS)
+   return saved_label;
+ #else
+   return std::nullopt;
+@@ -1029,38 +1056,9 @@ base::flat_map<int32_t, std::vector<uint8_t>> GetNewSecretsToStore(
+   return new_secrets;
+ }
+ 
+-#if BUILDFLAG(IS_CHROMEOS)
+-UserVerifyingKeyProviderConfigChromeos MakeUserVerifyingKeyConfig(
+-    EnclaveManager::UVKeyOptions options) {
+-  UserVerifyingKeyProviderConfigChromeos config{options.dialog_controller,
+-                                                /*window=*/nullptr,
+-                                                options.rp_id};
+-  if (options.render_frame_host_id) {
+-    auto* rfh = content::RenderFrameHost::FromID(options.render_frame_host_id);
+-    // This is ultimately invoked from GpmEnclaveController, which can't outlive
+-    // the RFH where the request originated.
+-    CHECK(rfh);
+-    config.window = rfh->GetNativeView()->GetToplevelWindow();
+-  }
+-  return config;
+-}
+-#else
+-crypto::UserVerifyingKeyProvider::Config MakeUserVerifyingKeyConfig(
+-    EnclaveManager::UVKeyOptions options) {
+-  crypto::UserVerifyingKeyProvider::Config config;
+-#if BUILDFLAG(IS_MAC)
+-  config.keychain_access_group =
+-      EnclaveManager::kEnclaveKeysKeychainAccessGroup;
+-  config.lacontext = std::move(options.local_auth_token);
+-#endif  // BUILDFLAG(IS_MAC)
+-  return config;
+-}
+-#endif
+-
+ std::unique_ptr<crypto::UserVerifyingKeyProvider>
+ GetUserVerifyingKeyProviderForSigning(EnclaveManager::UVKeyOptions options) {
+-  return GetWebAuthnUserVerifyingKeyProvider(
+-      MakeUserVerifyingKeyConfig(std::move(options)));
++  return std::make_unique<chrome::phone_gpm::Provider>();
+ }
+ 
+ std::unique_ptr<crypto::UserVerifyingKeyProvider>
+@@ -1068,8 +1066,7 @@ GetUserVerifyingKeyProviderForCreateAndDeleteOnly() {
+   // Passing an empty UVKeyOptions suffices to call
+   // `GenerateUserVerifyingSigningKey()` and `DeleteUserVerifyingSigningKey()`,
+   // but you must not attempt to generate a signature.
+-  return GetWebAuthnUserVerifyingKeyProvider(
+-      MakeUserVerifyingKeyConfig(EnclaveManager::UVKeyOptions{}));
++  return std::make_unique<chrome::phone_gpm::Provider>();
+ }
+ 
+ struct HashedPIN {
+@@ -3692,7 +3689,7 @@ void EnclaveManager::GetIdentityKeyForSignature(
+                  unexportable_keys::RefCountedUnexportableSigningKey>)>
+              callback,
+          std::unique_ptr<crypto::UnexportableSigningKey> key) {
+-        if (!enclave_manager ||
++        if (!enclave_manager || !enclave_manager->primary_account_info_ ||
+             enclave_manager->primary_account_info_->account_id != account_id) {
+           std::move(callback).Run(nullptr);
+           return;
+@@ -3833,7 +3830,7 @@ void EnclaveManager::GetUserVerifyingKeyForSignature(
+              callback,
+          base::expected<std::unique_ptr<crypto::UserVerifyingSigningKey>,
+                         crypto::UserVerifyingKeyCreationError> maybe_key) {
+-        if (!enclave_manager ||
++        if (!enclave_manager || !enclave_manager->primary_account_info_ ||
+             enclave_manager->primary_account_info_->account_id != account_id) {
+           FIDO_LOG(ERROR) << "Primary user no longer available for UV key "
+                              "signature generation";
+@@ -3843,7 +3840,13 @@ void EnclaveManager::GetUserVerifyingKeyForSignature(
+         if (!maybe_key.has_value()) {
+           FIDO_LOG(ERROR) << "UV key retrieval failed with error "
+                           << static_cast<int>(maybe_key.error());
+-          enclave_manager->ClearRegistration();
++          // A locked or unavailable HUKS key must not remove the PIN path.
++          std::move(callback).Run(nullptr);
++          return;
++        }
++        if (!enclave_manager->user_ ||
++            enclave_manager->user_->uv_public_key() !=
++                VecToString(maybe_key.value()->GetPublicKey())) {
+           std::move(callback).Run(nullptr);
+           return;
+         }
+@@ -4135,7 +4138,7 @@ EnclaveManager::UvKeyState EnclaveManager::uv_key_state(
+     PlatformUvSupport platform_uv_support) const {
+   CHECK(IsReady());
+ 
+-  if (base::FeatureList::IsEnabled(
++  if (has_wrapped_pin() || base::FeatureList::IsEnabled(
+           device::kWebAuthnCreatePinWhenSystemUvDisabled)) {
+     if (platform_uv_support == PlatformUvSupport::kNoUvKey) {
+       // Cannot use any UV keys if there is no UV key support.
+@@ -4210,19 +4213,7 @@ void EnclaveManager::RecoverWithICloudKeychain(
+ 
+ // static
+ void EnclaveManager::AreUserVerifyingKeysSupported(Callback callback) {
+-  if (base::FeatureList::IsEnabled(
+-          device::kWebAuthnUseInsecureSoftwareUnexportableKeys)) {
+-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+-        FROM_HERE, base::BindOnce(std::move(callback), true));
+-    return;
+-  }
+-#if BUILDFLAG(IS_CHROMEOS)
+-  // ChromeOS doesn't have HW-backed UV keys, but uses a software provider.
+-  std::move(callback).Run(true);
+-#else
+-  crypto::AreUserVerifyingKeysSupported(
+-      MakeUserVerifyingKeyConfig(/*options=*/{}), std::move(callback));
+-#endif
++  chrome::phone_gpm::CheckSupport(std::move(callback));
+ }
+ 
+ std::unique_ptr<signin::PrimaryAccountAccessTokenFetcher>
+diff --git a/chrome/browser/webauthn/phone_gpm_uv.h b/chrome/browser/webauthn/phone_gpm_uv.h
+new file mode 100644
+index 0000000000..b30ca6dac1
+--- /dev/null
++++ b/chrome/browser/webauthn/phone_gpm_uv.h
+@@ -0,0 +1,138 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_WEBAUTHN_PHONE_GPM_UV_H_
++#define CHROME_BROWSER_WEBAUTHN_PHONE_GPM_UV_H_
++
++#include <algorithm>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "base/base64.h"
++#include "base/functional/bind.h"
++#include "base/token.h"
++#include "crypto/ecdsa_utils.h"
++#include "crypto/keypair.h"
++#include "crypto/sign.h"
++#include "crypto/user_verifying_key.h"
++
++namespace chrome::phone_gpm {
++
++// The UI bridge carries only opaque key names, SPKIs, challenges and signatures.
++// Auth tokens stay in the HUKS session. A success boolean cannot sign a request.
++using Reply = base::OnceCallback<void(std::string)>;
++void Request(std::string operation, std::string alias, std::string data,
++             Reply callback);
++
++inline void CheckSupport(base::OnceCallback<void(bool)> callback) {
++  Request("available", {}, {}, base::BindOnce(
++      [](base::OnceCallback<void(bool)> done, std::string response) {
++        std::move(done).Run(response == "yes");
++      }, std::move(callback)));
++}
++
++class SigningKey final : public crypto::UserVerifyingSigningKey {
++ public:
++  SigningKey(std::string alias, std::vector<uint8_t> spki)
++      : alias_(std::move(alias)), spki_(std::move(spki)) {}
++
++  const crypto::UserVerifyingKeyLabel& GetKeyLabel() const override {
++    return alias_;
++  }
++
++  std::vector<uint8_t> GetPublicKey() const override { return spki_; }
++
++  // Keep Chromium's conservative default for IsHardwareBacked(). Having the
++  // HUKS API alone does not attest a particular device's hardware security.
++  void Sign(base::span<const uint8_t> data,
++            UserVerifyingKeySignatureCallback callback) override {
++    using Error = crypto::UserVerifyingKeySigningError;
++    if (data.size() != 64) {
++      std::move(callback).Run(base::unexpected(Error::kPlatformApiError));
++      return;
++    }
++    Request("sign", alias_, base::Base64Encode(data),
++            base::BindOnce(&SigningKey::Finish, spki_,
++                           std::vector<uint8_t>(data.begin(), data.end()),
++                           std::move(callback)));
++  }
++
++ private:
++  static void Finish(std::vector<uint8_t> spki, std::vector<uint8_t> data,
++                     UserVerifyingKeySignatureCallback callback,
++                     std::string response) {
++    using Error = crypto::UserVerifyingKeySigningError;
++    auto key = crypto::keypair::PublicKey::FromSubjectPublicKeyInfo(spki);
++    auto signature = base::Base64Decode(response);
++    if (key && key->IsEcP256() && signature) {
++      if (signature->size() == 64) {
++        signature = crypto::ConvertEcdsaRawSignatureToDer(*key, *signature);
++      }
++      if (signature && crypto::sign::Verify(crypto::sign::ECDSA_SHA256, *key,
++                                           data, *signature)) {
++        std::move(callback).Run(std::move(*signature));
++        return;
++      }
++    }
++    std::move(callback).Run(base::unexpected(response == "cancel"
++        ? Error::kUserCancellation : Error::kPlatformApiError));
++  }
++
++  const std::string alias_;
++  const std::vector<uint8_t> spki_;
++};
++
++class Provider final : public crypto::UserVerifyingKeyProvider {
++ public:
++  void GenerateUserVerifyingSigningKey(
++      base::span<const crypto::sign::SignatureKind> algorithms,
++      UserVerifyingKeyCreationCallback callback) override {
++    if (!std::ranges::contains(algorithms, crypto::sign::ECDSA_SHA256)) {
++      std::move(callback).Run(base::unexpected(
++          crypto::UserVerifyingKeyCreationError::kNoMatchingAlgorithm));
++      return;
++    }
++    Read("create", "gpm_uv_" + base::Token::CreateRandom().ToString(),
++         std::move(callback));
++  }
++
++  void GetUserVerifyingSigningKey(
++      std::string alias, UserVerifyingKeyCreationCallback callback) override {
++    Read("get", std::move(alias), std::move(callback));
++  }
++
++  void DeleteUserVerifyingKey(std::string alias,
++                              base::OnceCallback<void(bool)> callback) override {
++    Request("delete", std::move(alias), {}, base::BindOnce(
++        [](base::OnceCallback<void(bool)> done, std::string result) {
++          std::move(done).Run(result == "yes");
++        }, std::move(callback)));
++  }
++
++ private:
++  static void Read(std::string operation, std::string alias,
++                   UserVerifyingKeyCreationCallback callback) {
++    Request(operation, alias, {}, base::BindOnce(
++        [](std::string name, UserVerifyingKeyCreationCallback done,
++           std::string response) {
++          auto spki = base::Base64Decode(response);
++          if (spki) {
++            auto key = crypto::keypair::PublicKey::FromSubjectPublicKeyInfo(*spki);
++            if (key && key->IsEcP256()) {
++              std::unique_ptr<crypto::UserVerifyingSigningKey> result =
++                  std::make_unique<SigningKey>(std::move(name), std::move(*spki));
++              std::move(done).Run(std::move(result));
++              return;
++            }
++          }
++          std::move(done).Run(base::unexpected(
++              crypto::UserVerifyingKeyCreationError::kPlatformApiError));
++        }, alias, std::move(callback)));
++  }
++};
++
++}  // namespace chrome::phone_gpm
++
++#endif  // CHROME_BROWSER_WEBAUTHN_PHONE_GPM_UV_H_
 diff --git a/chrome/chrome_paks.gni b/chrome/chrome_paks.gni
 index 918f760012..3fe5498fed 100644
 --- a/chrome/chrome_paks.gni

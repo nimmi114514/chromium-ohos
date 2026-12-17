@@ -110,6 +110,8 @@ python3 scripts/apply_port.py
 python3 scripts/import_deveco_sdk.py   --sdk-root "/mnt/c/Program Files/Huawei/DevEco Studio/sdk/default"
 
 # 编译 Release 版本原生库（内存不足时请调小 --jobs 参数）
+# 桌面通行密钥依赖 HarmonyOS SDK 的 Online Authentication Kit。
+# DevEco Studio 安装位置非默认时，追加 --deveco 并指定 WSL 路径。
 python3 scripts/build_native.py --stage chrome --jobs 4 --keep-going 1
 ```
 

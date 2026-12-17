@@ -6688,10 +6688,10 @@ index 0000000000..c463eb3cdc
 +}
 diff --git a/ohos/adapter/device_user_auth/device_user_auth.cc b/ohos/adapter/device_user_auth/device_user_auth.cc
 new file mode 100644
-index 0000000000..c71537f3fe
+index 0000000000..fdb738cbf8
 --- /dev/null
 +++ b/ohos/adapter/device_user_auth/device_user_auth.cc
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,129 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -6787,13 +6787,46 @@ index 0000000000..c71537f3fe
 +  return false;
 +}
 +
++void DeviceUserAuthAdapter::PasskeyNotice(std::string event) {
++  if (auto* notify = aki::JSBind::GetJSFunction("Passkey.Notice"))
++    notify->InvokeAsync<void>(event);
++}
++
++bool DeviceUserAuthAdapter::SupportsHybrid() {
++  return aki::JSBind::GetJSFunction("Passkey.Scan") != nullptr;
++}
++
++void DeviceUserAuthAdapter::Scan(int id,
++                                 std::function<void(std::string)> receive) {
++  if (auto* scan = aki::JSBind::GetJSFunction("Passkey.Scan")) {
++    scan->InvokeAsync<void>(id, receive);
++  } else {
++    receive("failed");
++  }
++}
++
++void DeviceUserAuthAdapter::StopScan(int id) {
++  if (auto* stop = aki::JSBind::GetJSFunction("Passkey.StopScan"))
++    stop->InvokeAsync<void>(id);
++}
++
++void DeviceUserAuthAdapter::VerifyPasskey(
++    std::string id, std::string operation, std::string alias, std::string data,
++    std::function<void(std::string)> reply) {
++  if (auto* verify = aki::JSBind::GetJSFunction("Passkey.Verify")) {
++    verify->InvokeAsync<void>(id, operation, alias, data, reply);
++  } else {
++    reply("");
++  }
++}
++
 +}  // namespace ohos::adapter::device_user_auth
 diff --git a/ohos/adapter/device_user_auth/device_user_auth.h b/ohos/adapter/device_user_auth/device_user_auth.h
 new file mode 100644
-index 0000000000..c74ce4d1f4
+index 0000000000..57797354a2
 --- /dev/null
 +++ b/ohos/adapter/device_user_auth/device_user_auth.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,79 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -6826,6 +6859,7 @@ index 0000000000..c74ce4d1f4
 +#ifndef OHOS_ADAPTER_DEVICE_USER_AUTH_DEVICE_USER_AUTH_ADAPTER_H_
 +#define OHOS_ADAPTER_DEVICE_USER_AUTH_DEVICE_USER_AUTH_ADAPTER_H_
 +
++#include <functional>
 +#include <string>
 +#include <napi/native_api.h>
 +#include "ohos/adapter/export.h"
@@ -6843,6 +6877,14 @@ index 0000000000..c74ce4d1f4
 +
 +  BiometricCheckResult CheckBiometricAvailable();
 +  bool CheckScreenLockAvailable();
++
++  static void PasskeyNotice(std::string event);
++  static bool SupportsHybrid();
++  static void Scan(int id, std::function<void(std::string)> receive);
++  static void StopScan(int id);
++  static void VerifyPasskey(std::string id, std::string operation,
++                            std::string alias, std::string data,
++                            std::function<void(std::string)> reply);
 +
 +  bool StartUserAuth(const std::string& prompt_string, bool enable_biom, int biom_type);
 +

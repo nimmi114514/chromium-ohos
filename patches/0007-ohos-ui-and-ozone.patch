@@ -3924,10 +3924,10 @@ index 0000000000..e2dad8bdbf
 \ No newline at end of file
 diff --git a/ui/base/ime/ohos/input_method_ohos.cc b/ui/base/ime/ohos/input_method_ohos.cc
 new file mode 100644
-index 0000000000..f0f52cd448
+index 0000000000..776eba3d86
 --- /dev/null
 +++ b/ui/base/ime/ohos/input_method_ohos.cc
-@@ -0,0 +1,1778 @@
+@@ -0,0 +1,1805 @@
 +// Copyright (c) 2024 Huawei Device Co., Ltd. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3957,12 +3957,14 @@ index 0000000000..f0f52cd448
 +#include "ohos/adapter/xcomponent/xcomponent_manager.h"
 +#include "ui/accessibility/accessibility_features.h"
 +#include "ui/base/ime/ohos/input_method_ohos_manager.h"
++#include "ui/base/ime/ohos/segmented_pin.h"
 +#include "ui/display/display.h"
 +#include "ui/display/screen.h"
 +#include "ui/display/screen_ohos.h"
 +#include "ui/events/base_event_utils.h"
 +#include "ui/events/event.h"
 +#include "ui/events/keycodes/dom/dom_code.h"
++#include "ui/events/keycodes/keyboard_code_conversion.h"
 +#include "ui/events/keycodes/keyboard_codes_posix.h"
 +#include "ui/events/ozone/layout/keyboard_layout_engine.h"
 +#include "ui/events/ozone/layout/keyboard_layout_engine_manager.h"
@@ -4181,6 +4183,26 @@ index 0000000000..f0f52cd448
 +    return;
 +  }
 +
++  // A segmented PIN field advances on digit keydown, not on a PROCESSKEY
++  // followed by ImeCommitText. Keep paste and composing input as text.
++  if (inputText.size() == 1 && inputText.front() >= u'0' &&
++      inputText.front() <= u'9' && preview_text_.empty() &&
++      (client->GetTextInputFlags() & kOhosSegmentedPin)) {
++    const auto key = static_cast<KeyboardCode>(VKEY_0 + inputText.front() - u'0');
++    const DomCode code = UsLayoutKeyboardCodeToDomCode(key);
++    const DomKey digit = DomKey::FromCharacter(inputText.front());
++    KeyEvent down(EventType::kKeyPressed, key, code, EF_NONE, digit,
++                  EventTimeForNow());
++    auto weak_this = GetWeakPtr();
++    DispatchKeyEvent(&down);
++    if (weak_this && GetTextInputClient() == client) {
++      KeyEvent up(EventType::kKeyReleased, key, code, EF_NONE, digit,
++                  EventTimeForNow());
++      DispatchKeyEvent(&up);
++    }
++    return;
++  }
++
 +  if (GetTextInputType() == TEXT_INPUT_TYPE_NONE) {
 +    LOG(ERROR) << "[InputMethodOHOS] text input type is null";
 +    return;
@@ -4189,8 +4211,15 @@ index 0000000000..f0f52cd448
 +  ui::KeyEvent key_down_event{EventType::kKeyPressed, ui::VKEY_PROCESSKEY,
 +                              ui::DomCode::NONE,      ui::EF_IS_SYNTHESIZED,
 +                              ui::DomKey::PROCESS,    ui::EventTimeForNow()};
++  auto weak_this = GetWeakPtr();
 +  DispatchKeyEvent(&key_down_event);
++  if (!weak_this || GetTextInputClient() != client) {
++    return;
++  }
 +
++  // A commit can complete a PIN and synchronously close its dialog.
++  preview_text_.clear();
++  preview_cursor_ = 0;
 +  client->InsertText(
 +      inputText,
 +      ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
@@ -4198,11 +4227,9 @@ index 0000000000..f0f52cd448
 +  ui::KeyEvent key_up_event{EventType::kKeyReleased, ui::VKEY_PROCESSKEY,
 +                            ui::DomCode::NONE,       ui::EF_IS_SYNTHESIZED,
 +                            ui::DomKey::PROCESS,     ui::EventTimeForNow()};
-+  DispatchKeyEvent(&key_up_event);
-+
-+  // The commit replaced the composition, keep the cache in sync.
-+  preview_text_.clear();
-+  preview_cursor_ = 0;
++  if (weak_this && GetTextInputClient() == client) {
++    DispatchKeyEvent(&key_up_event);
++  }
 +}
 +
 +namespace {
@@ -6124,6 +6151,28 @@ index 0000000000..98484b13ac
 +};
 +}  // namespace ui
 +#endif  // UI_BASE_IME_INPUT_METHOD_OHOS_MANAGER_H_
+diff --git a/ui/base/ime/ohos/segmented_pin.h b/ui/base/ime/ohos/segmented_pin.h
+new file mode 100644
+index 0000000000..96cca8ed88
+--- /dev/null
++++ b/ui/base/ime/ohos/segmented_pin.h
+@@ -0,0 +1,16 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_BASE_IME_OHOS_SEGMENTED_PIN_H_
++#define UI_BASE_IME_OHOS_SEGMENTED_PIN_H_
++
++namespace ui {
++
++// Browser-only TextInputClient flag. Never accept this bit from Blink or
++// propagate it to the platform keyboard as a text input type.
++inline constexpr int kOhosSegmentedPin = 1 << 29;
++
++}  // namespace ui
++
++#endif  // UI_BASE_IME_OHOS_SEGMENTED_PIN_H_
 diff --git a/ui/base/ime/text_input_client.cc b/ui/base/ime/text_input_client.cc
 index 2990297696..9cfc7c39fb 100644
 --- a/ui/base/ime/text_input_client.cc

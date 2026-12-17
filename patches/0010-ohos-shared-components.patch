@@ -115218,38 +115218,6 @@ index 0000000000..a85121ab4d
 +
 +#endif  // COMPONENTS_TRACING_COMMON_HITRACE_EXPORT_OHOS_H_
 \ No newline at end of file
-diff --git a/components/trusted_vault/command_line_switches.cc b/components/trusted_vault/command_line_switches.cc
-index 3a02a7b942..69d5597aad 100644
---- a/components/trusted_vault/command_line_switches.cc
-+++ b/components/trusted_vault/command_line_switches.cc
-@@ -12,7 +12,11 @@ namespace trusted_vault {
- namespace {
- 
- constexpr char kDefaultTrustedVaultServiceURL[] =
-+#if BUILDFLAG(IS_OHOS)
-+    "https://xxx";
-+#else
-     "https://securitydomain-pa.googleapis.com/v1/";
-+#endif
- 
- }  // namespace
- 
-diff --git a/components/trusted_vault/recovery_key_store_connection_impl.cc b/components/trusted_vault/recovery_key_store_connection_impl.cc
-index 57d275c368..6c2c2d96a6 100644
---- a/components/trusted_vault/recovery_key_store_connection_impl.cc
-+++ b/components/trusted_vault/recovery_key_store_connection_impl.cc
-@@ -34,7 +34,11 @@ namespace {
- 
- // The "/0" suffix is required but ignored.
- constexpr char kUpdateVaultUrl[] =
-+#if BUILDFLAG(IS_OHOS)
-+    "https://xxx";
-+#else
-     "https://cryptauthvault.googleapis.com/v1/vaults/0";
-+#endif
- 
- constexpr char kListVaultsUrl[] =
-     "https://cryptauthvault.googleapis.com/v1/"
 diff --git a/components/trusted_vault/trusted_vault_connection_impl.cc b/components/trusted_vault/trusted_vault_connection_impl.cc
 index 2431181618..8313fda4d6 100644
 --- a/components/trusted_vault/trusted_vault_connection_impl.cc
@@ -119989,10 +119957,22 @@ index 7c7e8a4a82..609e03bfbf 100644
    virtual ~RenderViewHostDelegateView() {}
  };
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 98303c3ef0..c1c228863b 100644
+index 98303c3ef0..042e27ec19 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
-@@ -138,9 +138,9 @@
+@@ -115,6 +115,11 @@
+ #include "ui/wm/public/scoped_tooltip_disabler.h"
+ #include "ui/wm/public/tooltip_client.h"
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "ui/base/ime/ohos/segmented_pin.h"
++#include "url/origin.h"
++#endif
++
+ #if BUILDFLAG(IS_WIN)
+ #include <windows.h>
+ 
+@@ -138,9 +143,9 @@
  
  #if BUILDFLAG(IS_LINUX)
  #include "ui/accessibility/platform/browser_accessibility_auralinux.h"
@@ -120004,7 +119984,7 @@ index 98303c3ef0..c1c228863b 100644
  #endif
  
  #if BUILDFLAG(IS_CHROMEOS)
-@@ -576,7 +576,7 @@ gfx::NativeViewAccessible RenderWidgetHostViewAura::GetNativeViewAccessible() {
+@@ -576,7 +581,7 @@ gfx::NativeViewAccessible RenderWidgetHostViewAura::GetNativeViewAccessible() {
      return ToBrowserAccessibilityWin(manager->GetBrowserAccessibilityRoot())
          ->GetCOM();
  
@@ -120013,7 +119993,41 @@ index 98303c3ef0..c1c228863b 100644
    ui::BrowserAccessibilityManager* manager =
        host()->GetOrCreateRootBrowserAccessibilityManager();
    if (manager && manager->GetBrowserAccessibilityRoot())
-@@ -2086,6 +2086,10 @@ void RenderWidgetHostViewAura::EnsureCaretNotInRect(
+@@ -1722,9 +1727,30 @@ base::i18n::TextDirection RenderWidgetHostViewAura::GetTextDirection() const {
+ }
+ 
+ int RenderWidgetHostViewAura::GetTextInputFlags() const {
+-  if (text_input_manager_ && text_input_manager_->GetTextInputState())
+-    return text_input_manager_->GetTextInputState()->flags;
+-  return 0;
++  if (!text_input_manager_ || !text_input_manager_->GetTextInputState()) {
++    return 0;
++  }
++  const auto& state = *text_input_manager_->GetTextInputState();
++  int flags = state.flags;
++#if BUILDFLAG(IS_OHOS)
++  // Google's web recovery sheet uses separate digit cells. Check the focused
++  // document on each commit so this cannot carry over to another tab or page.
++  flags &= ~ui::kOhosSegmentedPin;
++  if (state.type != ui::TEXT_INPUT_TYPE_NONE &&
++      (state.mode == ui::TEXT_INPUT_MODE_NUMERIC ||
++       state.type == ui::TEXT_INPUT_TYPE_PASSWORD)) {
++    RenderFrameHostImpl* frame = GetFocusedFrame();
++    if (frame && frame->IsInPrimaryMainFrame()) {
++      const GURL& url = frame->GetLastCommittedURL();
++      if (url.SchemeIs("https") && url.host() == "accounts.google.com" &&
++          !url.has_port() && url.path().ends_with("/signin/challenge/kls") &&
++          frame->GetLastCommittedOrigin().IsSameOriginWith(url)) {
++        flags |= ui::kOhosSegmentedPin;
++      }
++    }
++  }
++#endif
++  return flags;
+ }
+ 
+ bool RenderWidgetHostViewAura::CanComposeInline() const {
+@@ -2086,6 +2112,10 @@ void RenderWidgetHostViewAura::EnsureCaretNotInRect(
    // If keyboard is disabled, reset the insets_.
    if (keyboard_occluded_bounds_.IsEmpty()) {
      SetInsets(gfx::Insets());
@@ -120024,7 +120038,7 @@ index 98303c3ef0..c1c228863b 100644
    } else {
      UpdateInsetsWithVirtualKeyboardEnabled();
    }
-@@ -3996,4 +4000,29 @@ void RenderWidgetHostViewAura::ForwardArabicIndicCharEventWithLatencyInfo(
+@@ -3996,4 +4026,29 @@ void RenderWidgetHostViewAura::ForwardArabicIndicCharEventWithLatencyInfo(
  }
  #endif  // BUILDFLAG(IS_WIN)
  
@@ -120920,6 +120934,782 @@ index 1ef552b30e..4c025c0f0b 100644
    MaybeLetDelegateProcessDrop(std::move(drop_context));
  }
  
+diff --git a/content/browser/webauth/authenticator_common_impl.cc b/content/browser/webauth/authenticator_common_impl.cc
+index 9e4649349b..74c97418af 100644
+--- a/content/browser/webauth/authenticator_common_impl.cc
++++ b/content/browser/webauth/authenticator_common_impl.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "content/browser/webauth/authenticator_common_impl.h"
++#include "device/fido/cable/phone_cable.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -125,6 +126,9 @@
+ #include "content/browser/webauth/is_uvpaa.h"
+ #endif
+ 
++#include "content/browser/webauth/phone_passkeys.h"
++#include "content/public/browser/phone_passkey_offer.h"
++
+ namespace content {
+ 
+ // RequestExtension is a type of extension in a WebAuthn request that might
+@@ -838,6 +842,12 @@ struct AuthenticatorCommonImpl::RequestState {
+                GetCredentialCallback,
+                ReportCallback>
+       response_callback;
++  base::ScopedClosureRunner phone_offer;
++  bool phone_prompt = false;
++  bool phone_modal = false;
++  bool phone_conditional = false;
++  bool phone_external = false;
++  base::OnceClosure phone_launch;
+   std::string client_data_json;
+   url::Origin caller_origin;
+   std::string relying_party_id;
+@@ -886,6 +896,105 @@ std::unique_ptr<AuthenticatorCommon> AuthenticatorCommon::Create(
+       AuthenticatorCommonImpl::ServingRequestsFor::kInternalUses);
+ }
+ 
++void PhonePasskeyChooser::CheckBrowser(BrowserContext* context,
++                                       base::OnceCallback<void(bool)> done) {
++  GetWebAuthenticationDelegate()->BrowserProvidedPasskeysAvailable(
++      context, std::move(done));
++}
++
++// A permission grant alone does not imply a usable platform authenticator.
++// Run the SDK probe off the browser UI thread, for both settings and requests.
++void PhonePasskeyChooser::CheckPlatform(
++    base::OnceCallback<void(Platform)> done) {
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++      base::BindOnce([] {
++        const bool granted = phone_passkeys::HasPermission();
++        const auto* provider = phone_passkeys::ForCapabilityCheck();
++        const bool available = provider && phone_passkeys::Available(provider);
++        if (!granted)
++          return available ? Platform::kDeviceOnly : Platform::kNotPermitted;
++        return available ? Platform::kReady : Platform::kUnavailable;
++      }), std::move(done));
++}
++
++void AuthenticatorCommonImpl::ResolvePhonePasskeyProvider(
++    RequestKey key, bool create, bool google) {
++  if (!CheckRequestKey(key))
++    return;
++  auto next = base::BindOnce(
++      create ? &AuthenticatorCommonImpl::ContinueMakeCredentialAfterBrowserPasskeysAvailabilityCheck
++             : &AuthenticatorCommonImpl::ContinueGetAssertionAfterBrowserPasskeysAvailabilityCheck,
++      weak_factory_.GetWeakPtr(), key);
++  if (!req_state_->phone_modal && !req_state_->phone_conditional) {
++    std::move(next).Run(google);
++    return;
++  }
++  using Platform = PhonePasskeyChooser::Platform;
++  using Destination = PhonePasskeyChooser::Destination;
++  auto checked = base::BindOnce(
++      [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
++         bool create, bool google, base::OnceCallback<void(bool)> next,
++         Platform platform) {
++        if (!self || !self->CheckRequestKey(key))
++          return;
++        auto& state = *self->req_state_;
++        auto* frame = self->GetRenderFrameHost();
++        auto* tab = WebContents::FromRenderFrameHost(frame);
++        const bool system = platform == Platform::kReady && state.phone_launch;
++        if (state.phone_conditional) {
++          // Never open either provider merely because an input received focus.
++          if (system)
++            state.phone_offer = PhonePasskeyOffer::Attach(
++                frame, std::move(state.phone_launch));
++          std::move(next).Run(google);
++          return;
++        }
++        auto* chooser = PhonePasskeyChooser::For(tab);
++        if (!chooser || (!system && (!create || !google))) {
++          std::move(next).Run(google);
++          return;
++        }
++        if (!self->IsFocused()) {
++          self->CancelWithStatus(blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR);
++          return;
++        }
++        state.phone_prompt = true;
++        state.phone_offer = chooser->Choose(
++            tab, state.relying_party_id, create, system, google,
++            state.phone_external, base::BindOnce(
++                [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
++                   WeakDocumentPtr document, bool google,
++                   base::OnceCallback<void(bool)> next, Destination destination) {
++                  if (!self || !self->CheckRequestKey(key))
++                    return;
++                  auto& state = *self->req_state_;
++                  state.phone_offer.RunAndReset();
++                  if (destination == Destination::kCancel ||
++                      document.AsRenderFrameHostIfValid() != self->GetRenderFrameHost() ||
++                      !self->IsFocused()) {
++                    self->CancelWithStatus(blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR);
++                    return;
++                  }
++                  if (destination == Destination::kSystem) {
++                    if (!state.phone_launch || !phone_passkeys::GetProvider()) {
++                      self->CancelWithStatus(blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR);
++                      return;
++                    }
++                    std::move(state.phone_launch).Run();
++                    return;
++                  }
++                  state.phone_launch.Reset();
++                  state.phone_prompt = false;
++                  std::move(next).Run(google && destination == Destination::kBrowser);
++                }, self, key, frame->GetWeakDocumentPtr(), google, std::move(next)));
++      }, weak_factory_.GetWeakPtr(), key, create, google, std::move(next));
++  if (req_state_->phone_launch)
++    PhonePasskeyChooser::CheckPlatform(std::move(checked));
++  else
++    std::move(checked).Run(Platform::kUnavailable);
++}
++
+ AuthenticatorCommonImpl::AuthenticatorCommonImpl(
+     RenderFrameHost* render_frame_host,
+     ServingRequestsFor serving_requests_for)
+@@ -1522,12 +1631,61 @@ void AuthenticatorCommonImpl::ContinueMakeCredentialAfterRpIdCheck(
+         device::AttestationConveyancePreference::kEnterpriseApprovedByBrowser;
+   }
+   ctap_make_credential_request->attestation_preference = attestation;
++  // Keep the normal WebAuthn path for conditional requests, virtual
++  // authenticators and non-web origins. All RP, TLS, policy and extension
++  // checks above also apply when the operating system owns the prompt.
++  if (ui_presentation == UIPresentation::kModal && !is_cross_origin_iframe &&
++      RequestSource() == AuthenticatorRequestClientDelegate::RequestSource::kWebAuthentication &&
++      (caller_origin.scheme() == "https" || caller_origin.scheme() == "http") && caller_origin.Serialize().size() <= 256 &&
++      caller_origin == GetRenderFrameHost()->GetLastCommittedOrigin() &&
++      !AuthenticatorEnvironment::GetInstance()->MaybeGetVirtualAuthenticatorManager(
++          static_cast<RenderFrameHostImpl*>(GetRenderFrameHost())->frame_tree_node()) &&
++      !GetBrowserContext()->IsOffTheRecord() && IsFocused() &&
++      phone_passkeys::CanCreate(*options)) {
++    req_state_->phone_modal = true;
++    req_state_->phone_external = authenticator_selection_criteria.authenticator_attachment ==
++                                 device::AuthenticatorAttachment::kAny;
++    if (const auto* provider = phone_passkeys::ProviderForSite(
++            caller_origin, req_state_->relying_party_id)) {
++      req_state_->phone_launch = base::BindOnce(
++          [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
++             const phone_passkeys::Provider* provider, std::string origin,
++             blink::mojom::PublicKeyCredentialCreationOptionsPtr request) {
++            if (!self || !self->CheckRequestKey(key))
++              return;
++            if (!self->IsFocused() ||
++                self->GetRenderFrameHost()->GetLastCommittedOrigin().Serialize() != origin) {
++              self->CompleteMakeCredentialRequest(
++                  blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR,
++                  nullptr, nullptr, Focus::kDoCheck);
++              return;
++            }
++            self->req_state_->phone_prompt = true;
++            base::ThreadPool::PostTaskAndReplyWithResult(
++                FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++                base::BindOnce(&phone_passkeys::Register, provider,
++                               std::move(origin), std::move(request)),
++                base::BindOnce(
++                    [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
++                       phone_passkeys::RegistrationResult result) {
++                      if (!self || !self->CheckRequestKey(key))
++                        return;
++                      if (result.notice && self->IsFocused()) {
++                        auto* tab = WebContents::FromRenderFrameHost(self->GetRenderFrameHost());
++                        if (auto* chooser = PhonePasskeyChooser::For(tab))
++                          chooser->Notify(tab, result.notice);
++                      }
++                      self->CompleteMakeCredentialRequest(
++                          result.status, std::move(result.response), nullptr, Focus::kDoCheck);
++                    }, self, key));
++          }, weak_factory_.GetWeakPtr(), GetRequestKey(), provider,
++          caller_origin.Serialize(), std::move(options));
++    }
++  }
+   GetWebAuthenticationDelegate()->BrowserProvidedPasskeysAvailable(
+       GetBrowserContext(),
+-      base::BindOnce(
+-          &AuthenticatorCommonImpl::
+-              ContinueMakeCredentialAfterBrowserPasskeysAvailabilityCheck,
+-          weak_factory_.GetWeakPtr(), GetRequestKey()));
++      base::BindOnce(&AuthenticatorCommonImpl::ResolvePhonePasskeyProvider,
++                     weak_factory_.GetWeakPtr(), GetRequestKey(), /*create=*/true));
+ }
+ 
+ void AuthenticatorCommonImpl::
+@@ -2071,6 +2229,12 @@ void AuthenticatorCommonImpl::ContinueGetAssertionAfterRpIdCheck(
+ 
+   req_state_->request_delegate->SetCredentialIdFilter(
+       public_key_options->allow_credentials);
++  const auto* phone_provider = phone_passkeys::ProviderForSite(
++      caller_origin, req_state_->relying_party_id);
++  // Preserve the site's allow-list before conditional discovery clears it.
++  auto conditional_options =
++      options->mediation == Mediation::CONDITIONAL && phone_provider
++          ? options->public_key.Clone() : nullptr;
+   if (options->mediation == Mediation::CONDITIONAL) {
+     // Conditional mediation requests can only be fulfilled by discoverable
+     // credentials. The provided allowCredentials list is stripped and will be
+@@ -2157,12 +2321,79 @@ void AuthenticatorCommonImpl::ContinueGetAssertionAfterRpIdCheck(
+   ctap_get_assertion_options->large_blob_write =
+       public_key_options->extensions->large_blob_write;
+   ctap_get_assertion_options->hints = std::move(public_key_options->hints);
++  if ((ui_presentation == UIPresentation::kModal ||
++       ui_presentation == UIPresentation::kAutofill) &&
++      !is_cross_origin_iframe &&
++      RequestSource() == AuthenticatorRequestClientDelegate::RequestSource::kWebAuthentication &&
++      (caller_origin.scheme() == "https" || caller_origin.scheme() == "http") && caller_origin.Serialize().size() <= 256 &&
++      caller_origin == GetRenderFrameHost()->GetLastCommittedOrigin() &&
++      !AuthenticatorEnvironment::GetInstance()->MaybeGetVirtualAuthenticatorManager(
++          static_cast<RenderFrameHostImpl*>(GetRenderFrameHost())->frame_tree_node()) &&
++      !GetBrowserContext()->IsOffTheRecord() && !options->password &&
++      phone_passkeys::CanGet(conditional_options ? *conditional_options
++                                                 : *public_key_options)) {
++    if (const auto* provider = phone_provider) {
++      // External transports may also be offered for an unrestricted request.
++      req_state_->phone_external = public_key_options->allow_credentials.empty() ||
++          std::ranges::any_of(public_key_options->allow_credentials, [](const auto& d) {
++            return d.transports.empty() ||
++                !d.transports.contains(device::FidoTransportProtocol::kInternal) ||
++                d.transports.size() > 1;
++          });
++      auto launch = base::BindOnce(
++          [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
++             const phone_passkeys::Provider* provider, std::string origin,
++             blink::mojom::PublicKeyCredentialRequestOptionsPtr request) {
++            if (!self || !self->CheckRequestKey(key))
++              return;
++            if (!self->IsFocused() ||
++                self->GetRenderFrameHost()->GetLastCommittedOrigin().Serialize() != origin) {
++              self->CancelWithStatus(blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR);
++              return;
++            }
++            self->req_state_->phone_prompt = true;
++            if (!self->req_state_->timer->IsRunning())
++              self->BeginRequestTimeout(request->timeout);
++            base::ThreadPool::PostTaskAndReplyWithResult(
++                FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++                base::BindOnce(&phone_passkeys::Authenticate, provider,
++                               std::move(origin), std::move(request)),
++                base::BindOnce(
++                    [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
++                       phone_passkeys::AssertionResult result) {
++                      if (!self || !self->CheckRequestKey(key))
++                        return;
++                      if (result.notice && self->IsFocused()) {
++                        auto* tab = WebContents::FromRenderFrameHost(self->GetRenderFrameHost());
++                        if (auto* chooser = PhonePasskeyChooser::For(tab))
++                          chooser->Notify(tab, result.notice);
++                      }
++                      if (!result.response || !self->IsFocused()) {
++                        self->CompleteGetAssertionRequest(
++                            blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR);
++                        return;
++                      }
++                      self->CompleteGetAssertionRequest(
++                          blink::mojom::AuthenticatorStatus::SUCCESS,
++                          std::move(result.response));
++                    }, self, key));
++          },
++          weak_factory_.GetWeakPtr(), GetRequestKey(), provider,
++          caller_origin.Serialize(), conditional_options
++              ? std::move(conditional_options) : options->public_key.Clone());
++      if (options->mediation == Mediation::CONDITIONAL) {
++        req_state_->phone_conditional = true;
++        req_state_->phone_launch = std::move(launch);
++      } else if (options->mediation == Mediation::MODAL && IsFocused()) {
++        req_state_->phone_modal = true;
++        req_state_->phone_launch = std::move(launch);
++      }
++    }
++  }
+   GetWebAuthenticationDelegate()->BrowserProvidedPasskeysAvailable(
+       GetBrowserContext(),
+-      base::BindOnce(
+-          &AuthenticatorCommonImpl::
+-              ContinueGetAssertionAfterBrowserPasskeysAvailabilityCheck,
+-          weak_factory_.GetWeakPtr(), GetRequestKey()));
++      base::BindOnce(&AuthenticatorCommonImpl::ResolvePhonePasskeyProvider,
++                     weak_factory_.GetWeakPtr(), GetRequestKey(), /*create=*/false));
+ }
+ 
+ void AuthenticatorCommonImpl::
+@@ -2246,15 +2477,7 @@ void AuthenticatorCommonImpl::GetClientCapabilities(
+ 
+ void AuthenticatorCommonImpl::IsHybridTransportSupported(
+     base::OnceCallback<void(bool)> callback) {
+-  if (!device::BluetoothAdapterFactory::Get()->IsLowEnergySupported()) {
+-    std::move(callback).Run(false);
+-    return;
+-  }
+-
+-  device::BluetoothAdapterFactory::Get()->GetAdapter(
+-      base::BindOnce([](scoped_refptr<device::BluetoothAdapter> adapter) {
+-        return adapter && adapter->IsPresent();
+-      }).Then(std::move(callback)));
++  std::move(callback).Run(device::cablev2::phone::IsSupported());
+ }
+ 
+ void AuthenticatorCommonImpl::IsUvpaaAvailableInternal(
+@@ -2319,6 +2542,14 @@ void AuthenticatorCommonImpl::ContinueIsUvpaaAfterOverrideCheck(
+ #elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+   IsUVPlatformAuthenticatorAvailable(std::move(uma_decorated_callback));
+ #else
++  if (const auto* provider = phone_passkeys::GetProvider();
++      provider && !GetBrowserContext()->IsOffTheRecord()) {
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++        base::BindOnce(&phone_passkeys::Available, provider),
++        std::move(uma_decorated_callback));
++    return;
++  }
+   std::move(uma_decorated_callback).Run(false);
+ #endif
+ }
+@@ -2991,6 +3222,10 @@ void AuthenticatorCommonImpl::BeginRequestTimeout(
+ }
+ 
+ void AuthenticatorCommonImpl::OnTimeout() {
++  if (req_state_->phone_prompt) {
++    CancelWithStatus(blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR);
++    return;
++  }
+   if (!req_state_->request_delegate) {
+     // If no UI has been shown yet (likely because we timed out waiting for RP
+     // ID validation) then simply cancel the request.
+diff --git a/content/browser/webauth/authenticator_common_impl.h b/content/browser/webauth/authenticator_common_impl.h
+index df5745f783..b430fddb78 100644
+--- a/content/browser/webauth/authenticator_common_impl.h
++++ b/content/browser/webauth/authenticator_common_impl.h
+@@ -176,6 +176,7 @@ class CONTENT_EXPORT AuthenticatorCommonImpl : public AuthenticatorCommon {
+       blink::mojom::PaymentOptionsPtr payment_options,
+       bool is_cross_origin_iframe,
+       blink::mojom::AuthenticatorStatus rp_id_validation_result);
++  void ResolvePhonePasskeyProvider(RequestKey key, bool create, bool google);
+   void ContinueMakeCredentialAfterBrowserPasskeysAvailabilityCheck(
+       RequestKey request_key,
+       bool available);
+diff --git a/content/browser/webauth/phone_passkeys.h b/content/browser/webauth/phone_passkeys.h
+new file mode 100644
+index 0000000000..afe4e38e18
+--- /dev/null
++++ b/content/browser/webauth/phone_passkeys.h
+@@ -0,0 +1,411 @@
++// HarmonyOS system passkeys. The browser process must have the web FIDO2 grant.
++#ifndef CONTENT_BROWSER_WEBAUTH_PHONE_PASSKEYS_H_
++#define CONTENT_BROWSER_WEBAUTH_PHONE_PASSKEYS_H_
++
++#include <dlfcn.h>
++
++#include <algorithm>
++#include <memory>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/base64url.h"
++#include "base/command_line.h"
++#include "base/containers/span.h"
++#include "base/json/json_reader.h"
++#include "base/numerics/safe_conversions.h"
++#include "base/task/thread_pool.h"
++#include "content/browser/webauth/phone_fido2_sdk.h"
++#include "crypto/hash.h"
++#include "device/fido/attestation_object.h"
++#include "device/fido/authenticator_data.h"
++#include "net/base/url_util.h"
++#include "third_party/blink/public/mojom/webauthn/authenticator.mojom.h"
++#include "url/origin.h"
++
++namespace content::phone_passkeys {
++
++using Status = blink::mojom::AuthenticatorStatus;
++using Create = blink::mojom::PublicKeyCredentialCreationOptions;
++using Get = blink::mojom::PublicKeyCredentialRequestOptions;
++using Registration = blink::mojom::MakeCredentialAuthenticatorResponse;
++using Assertion = blink::mojom::GetAssertionAuthenticatorResponse;
++using UV = device::UserVerificationRequirement;
++
++// Use the platform NDK ABI. The SDK, permission and a usable authenticator
++// are independent. Older or unprovisioned phones keep Chromium's own path.
++struct Provider {
++  void* library = dlopen("libfido2_ndk.z.so", RTLD_NOW | RTLD_LOCAL);
++  template <typename T>
++  T Resolve(const char* name) {
++    return library ? reinterpret_cast<T>(dlsym(library, name)) : nullptr;
++  }
++#define PHONE_FIDO_FN(name) \
++  decltype(&HMS_FIDO2_##name) name##_fn = \
++      Resolve<decltype(&HMS_FIDO2_##name)>("HMS_FIDO2_" #name)
++  PHONE_FIDO_FN(initCreationOptions);
++  PHONE_FIDO_FN(initRequestOptions);
++  PHONE_FIDO_FN(initTokenBinding);
++  PHONE_FIDO_FN(getPlatformAuthenticator);
++  PHONE_FIDO_FN(AuthenticatorMetadataArray_Destroy);
++  PHONE_FIDO_FN(register);
++  PHONE_FIDO_FN(authenticate);
++  PHONE_FIDO_FN(PublicKeyAssertionCredential_Destroy);
++  PHONE_FIDO_FN(PublicKeyAttestationCredential_Destroy);
++#undef PHONE_FIDO_FN
++
++  bool Ready() const {
++    return initCreationOptions_fn && initRequestOptions_fn &&
++           initTokenBinding_fn && getPlatformAuthenticator_fn &&
++           AuthenticatorMetadataArray_Destroy_fn && register_fn &&
++           authenticate_fn && PublicKeyAssertionCredential_Destroy_fn &&
++           PublicKeyAttestationCredential_Destroy_fn;
++  }
++};
++
++inline bool HasPermission() {
++  static void* const access =
++      dlopen("libability_access_control.so", RTLD_NOW | RTLD_LOCAL);
++  using CheckPermission = bool (*)(const char*);
++  static const auto check = access ? reinterpret_cast<CheckPermission>(
++      dlsym(access, "OH_AT_CheckSelfPermission")) : nullptr;
++  return check && check("ohos.permission.ACCESS_FIDO2_ONLINEAUTH");
++}
++
++// Only the public platform query is allowed without the web FIDO2 grant.
++// The settings UI can thus distinguish a working authenticator from an ACL
++// missing in the signing profile. Neither query lists or selects credentials.
++inline const Provider* ForCapabilityCheck() {
++  static const Provider provider;
++  return provider.Ready() ? &provider : nullptr;
++}
++
++inline const Provider* GetProvider() {
++  return HasPermission() ? ForCapabilityCheck() : nullptr;
++}
++
++// HarmonyOS accepts registration for localhost but rejects the same RP during
++// authentication. Keep both operations on Chromium's regular WebAuthn path
++// for loopback sites, even when the development server uses HTTPS.
++inline const Provider* ProviderForSite(const url::Origin& origin,
++                                       std::string_view rp_id) {
++  if (origin.scheme() != "https" || net::HostStringIsLocalhost(rp_id) ||
++      net::HostStringIsLocalhost(origin.host())) {
++    return nullptr;
++  }
++  return GetProvider();
++}
++
++inline bool Available(const Provider* provider) {
++  FIDO2_AuthenticatorMetadataArray* result = nullptr;
++  auto code = provider->getPlatformAuthenticator_fn(&result);
++  std::unique_ptr<FIDO2_AuthenticatorMetadataArray,
++                  decltype(provider->AuthenticatorMetadataArray_Destroy_fn)>
++      owner(result, provider->AuthenticatorMetadataArray_Destroy_fn);
++  if (code != FIDO2_SUCCESS || !result || !result->authenticators ||
++      result->number > 256)
++    return false;
++  // SAFETY: The NDK owns number entries until owner is destroyed.
++  auto authenticators = UNSAFE_BUFFERS(
++      base::span(result->authenticators, result->number));
++  return std::ranges::any_of(authenticators, [](const auto& a) {
++    return a.isAvailable;
++  });
++}
++
++inline Uint8Buff Input(std::vector<uint8_t>& bytes) {
++  return {base::checked_cast<uint32_t>(bytes.size()), bytes.data()};
++}
++
++inline std::vector<uint8_t> Copy(Uint8Buff buffer) {
++  if (!buffer.val || !buffer.length || buffer.length > 1024 * 1024)
++    return {};
++  // SAFETY: NDK output is valid for length bytes until credential destruction.
++  auto bytes = UNSAFE_BUFFERS(base::span(buffer.val, buffer.length));
++  return {bytes.begin(), bytes.end()};
++}
++
++inline std::string Encode(base::span<const uint8_t> input) {
++  std::string result;
++  base::Base64UrlEncode(input, base::Base64UrlEncodePolicy::OMIT_PADDING,
++                        &result);
++  return result;
++}
++
++inline FIDO2_UserVerificationRequirement Verification(UV uv) {
++  switch (uv) {
++    case UV::kRequired: return FIDO2_REQUIRED;
++    case UV::kPreferred: return FIDO2_PREFERRED;
++    case UV::kDiscouraged: return FIDO2_DISCOURAGED;
++  }
++}
++
++inline uint32_t Timeout(std::optional<base::TimeDelta> timeout) {
++  return base::checked_cast<uint32_t>(std::clamp(
++      timeout.value_or(base::Minutes(5)), base::Milliseconds(1),
++      base::Minutes(10)).InMilliseconds());
++}
++
++// Transport hints are optional but credential IDs must never be dropped.
++struct Descriptors {
++  std::vector<FIDO2_PublicKeyCredentialDescriptor> entries;
++  FIDO2_PublicKeyCredentialDescriptorArray Bind(
++      std::vector<device::PublicKeyCredentialDescriptor>& list) {
++    entries.reserve(list.size());
++    for (auto& item : list)
++      entries.push_back({FIDO2_PUBLIC_KEY, Input(item.id), {}});
++    return {base::checked_cast<uint32_t>(entries.size()), entries.data()};
++  }
++};
++
++inline bool Supported(int32_t algorithm) {
++  switch (algorithm) {
++    case FIDO2_ES256: case FIDO2_ES384: case FIDO2_ES512:
++    case FIDO2_RS256: case FIDO2_RS384: case FIDO2_RS512:
++    case FIDO2_PS256: case FIDO2_PS384: case FIDO2_PS512:
++      return true;
++    default:
++      return false;
++  }
++}
++
++// AuthenticatorCommonImpl validates appidExclude and appid before dispatch.
++// They enable additional checks on legacy U2F authenticators, not a requirement
++// for U2F. The HarmonyOS platform provider uses the validated WebAuthn RP ID
++// and the full exclude/allow lists. Keep U2F handling in Chromium's USB path.
++inline bool CanCreate(const Create& options) {
++  return !options.is_conditional && !options.is_payment_credential_creation &&
++         !options.remote_desktop_client_override &&
++         !options.remote_client_data_json &&
++         !options.enforce_protection_policy &&
++         options.large_blob_enable != device::LargeBlobSupport::kRequired &&
++         (!options.authenticator_selection ||
++          options.authenticator_selection->authenticator_attachment !=
++              device::AuthenticatorAttachment::kCrossPlatform) &&
++         std::ranges::any_of(options.public_key_parameters,
++             [](const auto& p) { return Supported(p.algorithm); });
++}
++
++inline bool CanGet(const Get& options) {
++  const auto& ext = options.extensions;
++  return !ext->remote_desktop_client_override && !ext->remote_client_data_json &&
++         !ext->large_blob_write && !ext->large_blob_read &&
++         (options.allow_credentials.empty() ||
++          std::ranges::any_of(options.allow_credentials, [](const auto& d) {
++            return d.transports.empty() ||
++                   d.transports.contains(device::FidoTransportProtocol::kInternal);
++          }));
++}
++
++// The system signs its own clientDataJSON. Return the original bytes after
++// binding the result to the browser-validated origin, RP, challenge and flags.
++inline blink::mojom::CommonCredentialInfoPtr CheckResponse(
++    std::string_view origin, std::string_view rp,
++    base::span<const uint8_t> challenge, UV uv, bool create,
++    Uint8Buff raw_id, Uint8Buff client_json, std::vector<uint8_t> auth_data) {
++  auto info = blink::mojom::CommonCredentialInfo::New();
++  info->raw_id = Copy(raw_id);
++  info->client_data_json = Copy(client_json);
++  auto client = base::JSONReader::ReadDict(
++      base::as_string_view(info->client_data_json), base::JSON_PARSE_RFC);
++  if (!client || info->raw_id.empty() || info->raw_id.size() > 1023)
++    return nullptr;
++  const auto* type = client->FindString("type");
++  const auto* site = client->FindString("origin");
++  const auto* nonce = client->FindString("challenge");
++  if (!type || *type != (create ? "webauthn.create" : "webauthn.get") ||
++      !site || *site != origin || !nonce || *nonce != Encode(challenge) ||
++      (client->contains("crossOrigin") &&
++       client->FindBool("crossOrigin") != false))
++    return nullptr;
++  auto parsed = device::AuthenticatorData::DecodeAuthenticatorData(auth_data);
++  if (!parsed || parsed->application_parameter() != crypto::hash::Sha256(rp) ||
++      !parsed->obtained_user_presence() ||
++      (uv == UV::kRequired && !parsed->obtained_user_verification()) ||
++      (create && parsed->GetCredentialId() != info->raw_id))
++    return nullptr;
++  info->id = Encode(info->raw_id);
++  info->authenticator_data = std::move(auth_data);
++  return info;
++}
++
++// Never expose platform diagnostics to the website, or use them as a
++// reason to retry against a different password manager.
++inline const char* FailureNotice(FIDO2_ErrorCode code) {
++  switch (code) {
++    case FIDO2_USER_ABORT:
++    case FIDO2_USER_REJECTS:
++    case FIDO2_USER_CANCELLED_SWITCHED:
++    case FIDO2_NOT_ALLOWED:
++      return nullptr;
++    case FIDO2_PERMISSION_DENIED:
++      return "systemPermission";
++    case FIDO2_INTEGRITY_CHECK_FAILED:
++      return "systemIntegrity";
++    case FIDO2_TIMEOUT:
++      return "systemTimeout";
++    case FIDO2_MAX_CRED_NUM_REACHED:
++      return "systemFull";
++    case FIDO2_INVALID_CREDENTIALS:
++      return "systemNoMatch";
++    default:
++      return "systemFailed";
++  }
++}
++
++struct RegistrationResult {
++  Status status = Status::NOT_ALLOWED_ERROR;
++  blink::mojom::MakeCredentialAuthenticatorResponsePtr response;
++  const char* notice = "systemFailed";
++};
++
++struct AssertionResult {
++  blink::mojom::GetAssertionAuthenticatorResponsePtr response;
++  const char* notice = "systemFailed";
++};
++
++inline RegistrationResult Register(
++    const Provider* provider, std::string origin,
++    blink::mojom::PublicKeyCredentialCreationOptionsPtr options) {
++  if (!HasPermission())
++    return {Status::NOT_ALLOWED_ERROR, nullptr, "systemPermission"};
++  FIDO2_CredentialCreationOptions input{};
++  provider->initCreationOptions_fn(&input);
++  input.mediation = FIDO2_MEDIATION_REQUIRED;
++  auto& pk = input.publicKey;
++  auto& rp = options->relying_party;
++  auto& user = options->user;
++  auto rp_name = rp.name.value_or(rp.id);
++  auto user_name = user.name.value_or("");
++  auto display_name = user.display_name.value_or(user_name);
++  if (rp_name.contains('\0') || user_name.contains('\0') ||
++      display_name.contains('\0') || user.id.empty() || user.id.size() > 64)
++    return {};
++  pk.rp = {rp.id.data(), rp_name.data()};
++  pk.user = {Input(user.id), display_name.data(), user_name.data()};
++  pk.timeout = Timeout(options->timeout);
++  pk.challenge = Input(options->challenge);
++  pk.attestation = FIDO2_NONE;
++  std::vector<FIDO2_PublicKeyCredentialParameters> params;
++  for (const auto& p : options->public_key_parameters) {
++    if (Supported(p.algorithm))
++      params.push_back({FIDO2_PUBLIC_KEY, static_cast<FIDO2_Algorithm>(p.algorithm)});
++  }
++  pk.pubKeyCredParams = {base::checked_cast<uint32_t>(params.size()), params.data()};
++  Descriptors exclude;
++  pk.excludeCredentials = exclude.Bind(options->exclude_credentials);
++  const auto selection = options->authenticator_selection.value_or(
++      device::AuthenticatorSelectionCriteria());
++  using RK = device::ResidentKeyRequirement;
++  auto& criteria = pk.authenticatorSelection;
++  criteria.authenticatorAttachment = FIDO2_PLATFORM;
++  criteria.userVerification = Verification(selection.user_verification_requirement);
++  criteria.requireResidentKey = selection.resident_key == RK::kRequired;
++  criteria.residentKey = criteria.requireResidentKey ? "required" :
++      selection.resident_key == RK::kPreferred ? "preferred" : "discouraged";
++  FIDO2_TokenBinding binding{};
++  provider->initTokenBinding_fn(&binding);
++  FIDO2_PublicKeyAttestationCredential* result = nullptr;
++  auto code = provider->register_fn(input, binding, origin.c_str(), &result);
++  std::unique_ptr<FIDO2_PublicKeyAttestationCredential,
++                  decltype(provider->PublicKeyAttestationCredential_Destroy_fn)>
++      owner(result, provider->PublicKeyAttestationCredential_Destroy_fn);
++  if (code == FIDO2_INVALID_STATE)
++    return {Status::CREDENTIAL_EXCLUDED, nullptr, "systemExists"};
++  if (code != FIDO2_SUCCESS)
++    return {Status::NOT_ALLOWED_ERROR, nullptr, FailureNotice(code)};
++  if (!result || result->authenticatorAttachment != FIDO2_PLATFORM)
++    return {};
++  // Erase identifying attestation and derive key material from the actual CBOR.
++  auto fields = device::AttestationObject::ParseForResponseFields(
++      Copy(result->response.attestationObject), /*attestation_acceptable=*/false);
++  if (!fields || !std::ranges::any_of(params, [&](const auto& p) {
++        return p.alg == fields->public_key_algo;
++      }))
++    return {};
++  auto response = Registration::New();
++  response->info = CheckResponse(
++      origin, rp.id, options->challenge, selection.user_verification_requirement,
++      true, result->rawId, result->response.clientDataJson,
++      std::move(fields->authenticator_data));
++  if (!response->info)
++    return {};
++  response->authenticator_attachment = device::AuthenticatorAttachment::kPlatform;
++  response->attestation_object = std::move(fields->attestation_object_bytes);
++  response->public_key_der = std::move(fields->public_key_der);
++  response->public_key_algo = fields->public_key_algo;
++  response->transports.push_back(device::FidoTransportProtocol::kInternal);
++  if (options->cred_props && criteria.requireResidentKey) {
++    response->echo_cred_props = true;
++    response->has_cred_props_rk = true;
++    response->cred_props_rk = true;
++  }
++  return {Status::SUCCESS, std::move(response), "systemSaved"};
++}
++
++inline AssertionResult Authenticate(
++    const Provider* provider, std::string origin,
++    blink::mojom::PublicKeyCredentialRequestOptionsPtr options) {
++  if (!HasPermission())
++    return {nullptr, "systemPermission"};
++  FIDO2_CredentialRequestOptions input{};
++  provider->initRequestOptions_fn(&input);
++  input.mediation = FIDO2_MEDIATION_REQUIRED;
++  auto& pk = input.publicKey;
++  pk.rpId = options->relying_party_id.data();
++  pk.timeout = Timeout(options->timeout);
++  pk.challenge = Input(options->challenge);
++  pk.userVerification = Verification(options->user_verification);
++  Descriptors allow;
++  pk.allowCredentials = allow.Bind(options->allow_credentials);
++  FIDO2_TokenBinding binding{};
++  provider->initTokenBinding_fn(&binding);
++  FIDO2_PublicKeyAssertionCredential* result = nullptr;
++  auto code = provider->authenticate_fn(input, binding, origin.c_str(), &result);
++  std::unique_ptr<FIDO2_PublicKeyAssertionCredential,
++                  decltype(provider->PublicKeyAssertionCredential_Destroy_fn)>
++      owner(result, provider->PublicKeyAssertionCredential_Destroy_fn);
++  if (code != FIDO2_SUCCESS)
++    return {nullptr, FailureNotice(code)};
++  if (!result)
++    return {};
++  auto response = Assertion::New();
++  response->info = CheckResponse(
++      origin, options->relying_party_id, options->challenge,
++      options->user_verification, false, result->rawId,
++      result->response.clientDataJson, Copy(result->response.authenticatorData));
++  if (!response->info ||
++      (!options->allow_credentials.empty() &&
++       !std::ranges::any_of(options->allow_credentials, [&](const auto& d) {
++         return d.id == response->info->raw_id;
++       })))
++    return {};
++  response->signature = Copy(result->response.signature);
++  if (response->signature.empty())
++    return {};
++  if (result->response.userHandle.length) {
++    auto handle = Copy(result->response.userHandle);
++    if (handle.empty() || handle.size() > 64)
++      return {};
++    response->user_handle = std::move(handle);
++  } else if (options->allow_credentials.empty()) {
++    return {};
++  }
++  response->authenticator_attachment =
++      result->authenticatorAttachment == FIDO2_PLATFORM
++          ? device::AuthenticatorAttachment::kPlatform
++          : device::AuthenticatorAttachment::kCrossPlatform;
++  response->extensions = blink::mojom::AuthenticationExtensionsClientOutputs::New();
++  // CheckResponse requires the RP ID hash. An AppID-based assertion would
++  // have failed that check and must never be reported as a platform login.
++  if (options->extensions->appid) {
++    response->extensions->echo_appid_extension = true;
++    response->extensions->appid_extension = false;
++  }
++  return {std::move(response), nullptr};
++}
++
++}  // namespace content::phone_passkeys
++
++#endif  // CONTENT_BROWSER_WEBAUTH_PHONE_PASSKEYS_H_
 diff --git a/content/common/BUILD.gn b/content/common/BUILD.gn
 index e41489d4c9..cc4effe403 100644
 --- a/content/common/BUILD.gn
@@ -121380,6 +122170,110 @@ index 070c3b83b4..a1d1996fc1 100644
  #if BUILDFLAG(IS_CHROMEOS)
    if (for_snapshot) {
      return std::make_unique<DesktopCapturerAsh>();
+diff --git a/content/public/browser/phone_passkey_offer.h b/content/public/browser/phone_passkey_offer.h
+new file mode 100644
+index 0000000000..9042ff0b3b
+--- /dev/null
++++ b/content/public/browser/phone_passkey_offer.h
+@@ -0,0 +1,98 @@
++// One conditional passkey offer per phone tab. Only the label and row index
++// reach ArkUI. The challenge and the single-use selection stay in content.
++#ifndef CONTENT_PUBLIC_BROWSER_PHONE_PASSKEY_OFFER_H_
++#define CONTENT_PUBLIC_BROWSER_PHONE_PASSKEY_OFFER_H_
++
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/supports_user_data.h"
++#include "base/unguessable_token.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "content/public/browser/web_contents.h"
++
++namespace content {
++
++// The browser owns the UI and local profile preference. The content layer
++// owns the WebAuthn request, including its callbacks and timeouts.
++class PhonePasskeyChooser : public base::SupportsUserData::Data {
++ public:
++  enum class Destination { kCancel, kSystem, kBrowser, kExternal };
++  enum class Platform { kNotPermitted, kDeviceOnly, kUnavailable, kReady };
++  virtual void Notify(WebContents* tab, const char* event) = 0;
++  using Reply = base::OnceCallback<void(Destination)>;
++
++  static void CheckBrowser(BrowserContext* context,
++                           base::OnceCallback<void(bool)> done);
++  static void CheckPlatform(base::OnceCallback<void(Platform)> done);
++  static PhonePasskeyChooser* For(WebContents* tab) {
++    return static_cast<PhonePasskeyChooser*>(tab->GetUserData(&key_));
++  }
++  static void Install(WebContents* tab,
++                      std::unique_ptr<PhonePasskeyChooser> chooser) {
++    tab->SetUserData(&key_, std::move(chooser));
++  }
++
++  // Always reply asynchronously. The returned runner closes any outstanding
++  // prompt on abort, timeout or replacement without answering the new request.
++  virtual base::ScopedClosureRunner Choose(WebContents* tab,
++                                           const std::string& rp_id,
++                                           bool create,
++                                           bool system,
++                                           bool google,
++                                           bool external,
++                                           Reply reply) = 0;
++
++ private:
++  static constexpr char key_ = 0;
++};
++
++class PhonePasskeyOffer final : public base::SupportsUserData::Data {
++ public:
++  static base::ScopedClosureRunner Attach(RenderFrameHost* frame,
++                                          base::OnceClosure select) {
++    auto* tab = WebContents::FromRenderFrameHost(frame);
++    auto offer = std::make_unique<PhonePasskeyOffer>();
++    offer->document_ = frame->GetWeakDocumentPtr();
++    offer->select_ = std::move(select);
++    auto token = offer->token_;
++    tab->SetUserData(&key_, std::move(offer));
++    return base::ScopedClosureRunner(base::BindOnce(
++        [](base::WeakPtr<WebContents> tab, base::UnguessableToken token) {
++          auto* current = tab ? Lookup(tab.get()) : nullptr;
++          if (current && current->token_ == token)
++            tab->RemoveUserData(&key_);
++        },
++        tab->GetWeakPtr(), token));
++  }
++
++  static PhonePasskeyOffer* For(RenderFrameHost* frame) {
++    if (!frame || !frame->IsActive())
++      return nullptr;
++    auto* offer = Lookup(WebContents::FromRenderFrameHost(frame));
++    return offer && offer->document_.AsRenderFrameHostIfValid() == frame &&
++                   offer->select_ ? offer : nullptr;
++  }
++
++  base::ScopedClosureRunner picker;
++  const base::UnguessableToken& token() const { return token_; }
++  void Select(const base::UnguessableToken& expected) {
++    if (token_ == expected && select_) {
++      auto select = std::move(select_);
++      std::move(select).Run();
++    }
++  }
++
++ private:
++  static constexpr char key_ = 0;
++  static PhonePasskeyOffer* Lookup(WebContents* tab) {
++    return static_cast<PhonePasskeyOffer*>(tab->GetUserData(&key_));
++  }
++  base::UnguessableToken token_ = base::UnguessableToken::Create();
++  WeakDocumentPtr document_;
++  base::OnceClosure select_;
++};
++
++}  // namespace content
++
++#endif  // CONTENT_PUBLIC_BROWSER_PHONE_PASSKEY_OFFER_H_
 diff --git a/content/public/browser/provision_fetcher_impl.cc b/content/public/browser/provision_fetcher_impl.cc
 index f7abfbe796..05088b58fd 100644
 --- a/content/public/browser/provision_fetcher_impl.cc
@@ -126367,6 +127261,162 @@ index 0000000000..71998e419a
 +};
 +}  // namespace device
 +#endif  // DEVICE_DEVICE_WATCHER_DEVICE_WATCHER_H_
+diff --git a/device/fido/cable/phone_cable.h b/device/fido/cable/phone_cable.h
+new file mode 100644
+index 0000000000..2e54c05186
+--- /dev/null
++++ b/device/fido/cable/phone_cable.h
+@@ -0,0 +1,19 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef DEVICE_FIDO_CABLE_PHONE_CABLE_H_
++#define DEVICE_FIDO_CABLE_PHONE_CABLE_H_
++
++#include <string>
++
++namespace device::cablev2::phone {
++// UI sequence only. Adapter availability is independent of run-time permission.
++// Only the foreground QR sheet asks for permission and owns the scanner.
++void SetSupported(bool supported);
++bool IsSupported();
++void BindSheet(int id, const std::string& qr);
++void OnServiceData(int id, const std::string& hex);
++}  // namespace device::cablev2::phone
++
++#endif  // DEVICE_FIDO_CABLE_PHONE_CABLE_H_
+diff --git a/device/fido/cable/v2_discovery.cc b/device/fido/cable/v2_discovery.cc
+index 454ccc2318..176ee1b25f 100644
+--- a/device/fido/cable/v2_discovery.cc
++++ b/device/fido/cable/v2_discovery.cc
+@@ -3,6 +3,12 @@
+ // found in the LICENSE file.
+ 
+ #include "device/fido/cable/v2_discovery.h"
++#include "device/fido/cable/phone_cable.h"
++#include "ohos/adapter/device_user_auth/device_user_auth.h"
++
++#include <map>
++
++#include "base/no_destructor.h"
+ 
+ #include "base/containers/to_array.h"
+ #include "base/feature_list.h"
+@@ -63,6 +69,55 @@ void RecordEvent(CableV2DiscoveryEvent event) {
+ 
+ }  // namespace
+ 
++namespace phone {
++namespace {
++bool supported = false;
++using Advert = std::array<uint8_t, kAdvertSize>;
++struct Session {
++  int sheet;
++  base::RepeatingCallback<void(Advert)> receive;
++};
++
++auto& Sessions() {
++  static base::NoDestructor<std::map<std::array<uint8_t, kQRSecretSize>, Session>>
++      sessions;
++  return *sessions;
++}
++}  // namespace
++
++void SetSupported(bool value) {
++  supported = value;
++}
++
++bool IsSupported() {
++  return supported || ohos::adapter::device_user_auth::DeviceUserAuthAdapter::SupportsHybrid();
++}
++
++void BindSheet(int id, const std::string& qr_string) {
++  auto components = qr::Parse(qr_string);
++  if (!components || id <= 0)
++    return;
++  auto it = Sessions().find(components->secret);
++  if (it != Sessions().end())
++    it->second.sheet = id;
++}
++
++void OnServiceData(int id, const std::string& hex) {
++  Advert advert;
++  if (id <= 0 || hex.size() != 2 * advert.size() ||
++      !base::HexStringToSpan(hex, advert))
++    return;
++  for (const auto& [secret, session] : Sessions()) {
++    if (session.sheet == id) {
++      // OnBLEAdvertSeen may synchronously transition or destroy the sheet.
++      auto callback = session.receive;
++      callback.Run(advert);
++      return;
++    }
++  }
++}
++}  // namespace phone
++
+ Discovery::Discovery(
+     FidoRequestType request_type,
+     NetworkContextFactory network_context_factory,
+@@ -93,6 +148,8 @@ Discovery::Discovery(
+ }
+ 
+ Discovery::~Discovery() {
++  if (qr_keys_)
++    phone::Sessions().erase(qr_keys_->qr_secret);
+   if (adapter_) {
+     adapter_->RemoveObserver(this);
+   }
+@@ -101,8 +158,17 @@ Discovery::~Discovery() {
+ void Discovery::StartInternal() {
+   CHECK(!started_);
+ 
+-  BluetoothAdapterFactory::Get()->GetAdapter(
+-      base::BindOnce(&Discovery::OnGetAdapter, weak_factory_.GetWeakPtr()));
++  // ArkUI starts an isolated scanner only for a visible QR dialog. Match
++  // the original QR here, never by RP or "most recently started" request.
++  if (qr_keys_) {
++    phone::Sessions().insert_or_assign(
++        qr_keys_->qr_secret,
++        phone::Session{0, base::BindRepeating(
++            [](base::WeakPtr<Discovery> discovery, phone::Advert advert) {
++              if (discovery)
++                discovery->OnBLEAdvertSeen(advert);
++            }, weak_factory_.GetWeakPtr())});
++  }
+ 
+   RecordEvent(CableV2DiscoveryEvent::kStarted);
+   if (pairing_callback_) {
+@@ -117,6 +183,7 @@ void Discovery::StartInternal() {
+   }
+ 
+   started_ = true;
++  NotifyDiscoveryStarted(qr_keys_.has_value());
+ }
+ 
+ void Discovery::GetDiscoveryData(const BluetoothDevice* device) {
+diff --git a/device/fido/fido_discovery_factory.cc b/device/fido/fido_discovery_factory.cc
+index 2e8b50bfb8..f9430f1280 100644
+--- a/device/fido/fido_discovery_factory.cc
++++ b/device/fido/fido_discovery_factory.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "device/fido/fido_discovery_factory.h"
++#include "device/fido/cable/phone_cable.h"
+ 
+ #include <algorithm>
+ 
+@@ -84,7 +85,7 @@ std::vector<std::unique_ptr<FidoDiscoveryBase>> FidoDiscoveryFactory::Create(
+         }
+       }
+ #endif  // BUILDFLAG(IS_WIN)
+-      if (device::BluetoothAdapterFactory::Get()->IsLowEnergySupported() &&
++      if (cablev2::phone::IsSupported() &&
+           qr_generator_key_.has_value()) {
+         std::vector<std::unique_ptr<FidoDiscoveryBase>> ret;
+           ret.emplace_back(std::make_unique<cablev2::Discovery>(
 diff --git a/device/fido/public/features.cc b/device/fido/public/features.cc
 index 4b3a0d01cc..4a8e8e029a 100644
 --- a/device/fido/public/features.cc

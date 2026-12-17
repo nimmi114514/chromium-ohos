@@ -11,6 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", choices=("base", "v8", "chrome"), default="chrome")
+    parser.add_argument("--deveco", type=Path, default=Path(
+        "/mnt/c/Program Files/Huawei/DevEco Studio"),
+        help="DevEco Studio location for the HarmonyOS Online Authentication Kit")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--keep-going", type=int, default=1, metavar="N",
                         help="Stop after N failed tasks; 0 builds all independent tasks")
@@ -43,6 +46,17 @@ def main():
     # Reuse cross-compiled base, libc++, Rust and snapshot tools at each stage.
     out = source / "out/OHOS"
     out.mkdir(parents=True, exist_ok=True)
+    if args.stage == "chrome":
+        # This vendor header is not part of the OpenHarmony sysroot. Keep it
+        # out of the exported sources and use dlopen for older devices.
+        header = (args.deveco / "sdk/default/hms/native/sysroot/usr/include/"
+                  "OnlineAuthenticationKit/fido2_api.h")
+        if not header.is_file():
+            raise SystemExit("Missing Online Authentication Kit from the HarmonyOS SDK")
+        target = out / "gen/content/browser/webauth/phone_fido2_sdk.h"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists() or target.read_bytes() != header.read_bytes():
+            target.write_bytes(header.read_bytes())
     profile = [
         'target_os = "ohos"', 'target_cpu = "arm64"',
         # The mature OHOS 132 release uses the official profile. Merely setting
