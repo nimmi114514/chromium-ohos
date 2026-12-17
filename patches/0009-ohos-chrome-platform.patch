@@ -11822,10 +11822,10 @@ index 7752581d8c..59da70ade4 100644
  #endif
 diff --git a/chrome/browser/ui/views/frame/browser_frame_view_ohos.cc b/chrome/browser/ui/views/frame/browser_frame_view_ohos.cc
 new file mode 100644
-index 0000000000..283e32a475
+index 0000000000..7371a9a9b5
 --- /dev/null
 +++ b/chrome/browser/ui/views/frame/browser_frame_view_ohos.cc
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,121 @@
 +/*
 + * Copyright (c) 2023-2025 Huawei Device Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without
@@ -11858,7 +11858,12 @@ index 0000000000..283e32a475
 +#include "chrome/browser/ui/views/frame/browser_frame_view_ohos.h"
 + 
 +#include "base/i18n/rtl.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "ohos/adapter/context/context_adapter.h"
 +#include "ohos/adapter/window/app_window_adapter.h"
++#include "ui/color/color_provider.h"
++#include "ui/gfx/color_utils.h"
 +#include "ui/aura/window_tree_host_platform.h"
 +#include "ui/display/display.h"
 +#include "ui/display/screen.h"
@@ -11874,6 +11879,29 @@ index 0000000000..283e32a475
 +                                           OpaqueBrowserFrameViewLayout* layout)
 +    : OpaqueBrowserFrameView(widget, browser_view, layout) {}
 + 
++void BrowserFrameViewOhos::OnPaint(gfx::Canvas* canvas) {
++  OpaqueBrowserFrameView::OnPaint(canvas);
++  if (ohos::adapter::ContextAdapter::GetInstance().IsPcMode()) {
++    return;
++  }
++  // The top row is the frame in horizontal mode and the toolbar in vertical
++  // mode. Forward only changes, including theme and activation transitions.
++  const SkColor color = GetBrowserView()->ShouldDrawVerticalTabStrip()
++                            ? GetColorProvider()->GetColor(kColorToolbar)
++                            : GetFrameColor(BrowserFrameActiveState::kUseCurrent);
++  if (color == status_bar_color_) {
++    return;
++  }
++  auto* window = GetBrowserView()->GetNativeWindow();
++  auto* host = window ? window->GetHost() : nullptr;
++  if (host && host->GetAcceleratedWidget()) {
++    status_bar_color_ = color;
++    ohos::adapter::window::AppWindowAdapter::GetInstance().SetStatusBarColor(
++        host->GetAcceleratedWidget(), color & 0xffffff,
++        color_utils::IsDark(color));
++  }
++}
++
 +bool BrowserFrameViewOhos::CaptionButtonsOnLeadingEdge() const {
 +  return base::i18n::IsRTL();
 +}
@@ -11921,10 +11949,10 @@ index 0000000000..283e32a475
 +}
 diff --git a/chrome/browser/ui/views/frame/browser_frame_view_ohos.h b/chrome/browser/ui/views/frame/browser_frame_view_ohos.h
 new file mode 100644
-index 0000000000..f2121c21ae
+index 0000000000..358486cec4
 --- /dev/null
 +++ b/chrome/browser/ui/views/frame/browser_frame_view_ohos.h
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,60 @@
 +/*
 + * Copyright (c) 2023-2025 Huawei Device Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without
@@ -11975,11 +12003,13 @@ index 0000000000..f2121c21ae
 +  void AlignSystemCaptionButtons(const views::View& row);
 +
 + protected:
++  void OnPaint(gfx::Canvas* canvas) override;
 +  BoundsAndMargins GetCaptionButtonBounds() const override;
 +
 + private:
 +  int CaptionButtonsRegionWidth() const;
 +  int requested_decor_height_px_ = 0;
++  SkColor status_bar_color_ = SK_ColorTRANSPARENT;
 +};
 + 
 +#endif  // CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_FRAME_VIEW_OHOS_H_
@@ -13029,7 +13059,7 @@ index 49c1fc958a..5cdfe6e8f2 100644
  #include "base/functional/bind.h"
  #include "base/functional/callback.h"
 diff --git a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
-index 31c468370b..37e61006a8 100644
+index 31c468370b..288317d0fc 100644
 --- a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
 +++ b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
 @@ -74,6 +74,7 @@
@@ -13040,11 +13070,12 @@ index 31c468370b..37e61006a8 100644
  #include "ui/events/gestures/gesture_recognizer.h"
  #include "ui/events/types/event_type.h"
  #include "ui/gfx/geometry/rect.h"
-@@ -115,6 +116,11 @@
+@@ -115,6 +116,12 @@
  #include "ui/views/widget/desktop_aura/desktop_drag_drop_client_ozone.h"
  #endif
  
 +#if BUILDFLAG(IS_OHOS)
++#include "ohos/adapter/context/context_adapter.h"
 +#include "ui/aura/window.h"              // nogncheck
 +#include "ui/aura/window_tree_host.h"    // nogncheck
 +#endif
@@ -13052,7 +13083,7 @@ index 31c468370b..37e61006a8 100644
  using content::OpenURLParams;
  using content::WebContents;
  
-@@ -423,6 +429,10 @@ TabDragController::~TabDragController() {
+@@ -423,6 +430,10 @@ TabDragController::~TabDragController() {
  
    widget_observation_.Reset();
  
@@ -13063,7 +13094,30 @@ index 31c468370b..37e61006a8 100644
    if (current_state_ == DragState::kDraggingWindow) {
      VLOG(1) << "EndMoveLoop in TabDragController dtor";
      GetAttachedBrowserWidget()->EndMoveLoop();
-@@ -1083,6 +1093,15 @@ TabDragController::Liveness TabDragController::ContinueDragging(
+@@ -806,6 +817,22 @@ TabDragController::Liveness TabDragController::Drag(
+       return Liveness::kDeleted;
+     }
+ 
++#if BUILDFLAG(IS_OHOS)
++    // In ordinary tablet mode the system owns window placement. Keep a
++    // reorder in its original strip, including when the pointer leaves it.
++    // A single tab (or a whole focused group) would otherwise start a window
++    // move directly, bypassing the normal detach check below.
++    if (ohos::adapter::ContextAdapter::GetInstance().IsNormalWindowMode()) {
++      const TabStripModel* model = source_context_->GetTabStripModel();
++      if (drag_data_.num_dragging_tabs() == model->count() ||
++          (model->GetFocusedGroup().has_value() &&
++           drag_data_.group_header_id() == model->GetFocusedGroup())) {
++        return Liveness::kAlive;
++      }
++      detach_behavior_ = DetachBehavior::kNotDetachable;
++    }
++#endif
++
+     // On windows SaveFocus() may trigger a capture lost, which destroys us.
+     {
+       const Liveness alive = SaveFocus();
+@@ -1083,6 +1110,15 @@ TabDragController::Liveness TabDragController::ContinueDragging(
    last_point_in_screen_ = point_in_screen;
  
    CHECK(attached_context_, base::NotFatalUntil::M162);
@@ -13079,7 +13133,7 @@ index 31c468370b..37e61006a8 100644
  
    TabDragContext* target_context = source_context_;
    if (detach_behavior_ == DetachBehavior::kDetachable) {
-@@ -1188,14 +1207,16 @@ TabDragController::Liveness TabDragController::DragBrowserToNewTabStrip(
+@@ -1188,14 +1224,16 @@ TabDragController::Liveness TabDragController::DragBrowserToNewTabStrip(
        CHECK_EQ(SetCapture(target_context), Liveness::kAlive);
      }
  
@@ -13098,7 +13152,7 @@ index 31c468370b..37e61006a8 100644
        browser_widget->Hide();
      }
  #endif
-@@ -1619,11 +1640,14 @@ void TabDragController::AttachToNewContext(
+@@ -1619,11 +1657,14 @@ void TabDragController::AttachToNewContext(
  }
  
  void TabDragController::HideDeferredEmptyBrowsers() {
@@ -13115,7 +13169,7 @@ index 31c468370b..37e61006a8 100644
    for (auto& weak_browser : empty_browsers_to_close_on_end_drag_) {
      if (weak_browser && weak_browser->GetTabStripModel()->empty()) {
        weak_browser->GetWindow()->Hide();
-@@ -2090,6 +2114,9 @@ void TabDragController::EndDragImpl(EndDragType type) {
+@@ -2090,6 +2131,9 @@ void TabDragController::EndDragImpl(EndDragType type) {
    base::WeakPtr<TabDragController> ref(weak_factory_.GetWeakPtr());
    DragState previous_state = current_state_;
    current_state_ = DragState::kStopped;
@@ -13125,7 +13179,7 @@ index 31c468370b..37e61006a8 100644
    attached_context_tabs_closed_tracker_.reset();
  
    bring_to_front_timer_.Stop();
-@@ -2586,7 +2613,8 @@ void TabDragController::CompleteDrag() {
+@@ -2586,7 +2630,8 @@ void TabDragController::CompleteDrag() {
      }
  
      // If source window was maximized - maximize the new window as well.
@@ -13135,7 +13189,7 @@ index 31c468370b..37e61006a8 100644
      // Keeping maximized state breaks snap to Grid on Windows when dragging
      // tabs from maximized windows. TODO:(crbug.com/41321838) Explore doing this
      // for other desktop OS's. kMaximizedStateRetainedOnTabDrag in
-@@ -2598,7 +2626,7 @@ void TabDragController::CompleteDrag() {
+@@ -2598,7 +2643,7 @@ void TabDragController::CompleteDrag() {
      if (was_source_maximized_ || was_source_fullscreen_) {
        MaximizeAttachedWindow();
      }
@@ -13144,7 +13198,7 @@ index 31c468370b..37e61006a8 100644
    }
    OnContextStoppedDragging();
  
-@@ -2731,10 +2759,81 @@ void TabDragController::BringWindowUnderPointToFront(
+@@ -2731,10 +2776,81 @@ void TabDragController::BringWindowUnderPointToFront(
  TabDragController::Liveness TabDragController::SetCapture(
      TabDragContext* context) {
    auto ref = weak_factory_.GetWeakPtr();
@@ -13226,7 +13280,7 @@ index 31c468370b..37e61006a8 100644
  bool TabDragController::IsDraggingTab(content::WebContents* contents) const {
    for (auto& drag_data : drag_data_.tab_drag_data_) {
      if (drag_data.contents == contents) {
-@@ -2826,22 +2925,35 @@ void TabDragController::AdjustTabBoundsForDrag(
+@@ -2826,22 +2942,35 @@ void TabDragController::AdjustTabBoundsForDrag(
    const int current_tab_area_width =
        positioning_delegate->GetTabDragAreaWidth();
  
@@ -13272,7 +13326,7 @@ index 31c468370b..37e61006a8 100644
        const int maximum_tab_x =
            current_tab_area_width -
            (drag_bounds.back().right() - drag_bounds.front().x());
-@@ -2853,6 +2965,7 @@ void TabDragController::AdjustTabBoundsForDrag(
+@@ -2853,6 +2982,7 @@ void TabDragController::AdjustTabBoundsForDrag(
    } else {
      OffsetX(first_tab_leading_x, &drag_bounds);
    }
@@ -13280,7 +13334,7 @@ index 31c468370b..37e61006a8 100644
    positioning_delegate->SetBoundsForDrag(drag_data_.attached_views(),
                                           drag_bounds);
  }
-@@ -2998,6 +3111,7 @@ gfx::Vector2d TabDragController::CalculateWindowDragOffset() {
+@@ -2998,6 +3128,7 @@ gfx::Vector2d TabDragController::CalculateWindowDragOffset() {
        source_view->parent(), attached_context_, desired_cursor_pos_in_widget);
    views::View::ConvertPointToWidget(attached_context_,
                                      &desired_cursor_pos_in_widget);

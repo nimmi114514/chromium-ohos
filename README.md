@@ -14,7 +14,7 @@
 | **目标架构 / SDK**  | `arm64-v8a` / API 26 (`26.0.0.105`)                          |
 | **原生工具链**      | Google Clang 24、Rust、libc++ (随 DEPS 固定版本获取)         |
 | **应用工具链**      | DevEco Studio 26、Hvigor `6.26.8`                            |
-| **应用包名 / 版本** | `com.example.ohos.chromium` (`v1.0.4`)                       |
+| **应用包名 / 版本** | `com.example.ohos.chromium` (`v1.1.0`)                       |
 
 ### 仓库职责划分
 

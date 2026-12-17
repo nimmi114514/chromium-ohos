@@ -16,6 +16,107 @@ index 8cb7251594..c7981db536 100644
    if (!typeface_.Read(*this)) {
      typeface_.Write(*this) =
          skia::MakeTypefaceFromName("monospace", SkFontStyle::Bold());
+diff --git a/components/autofill/content/renderer/autofill_agent.cc b/components/autofill/content/renderer/autofill_agent.cc
+index 809e951eb5..1b4b3a932d 100644
+--- a/components/autofill/content/renderer/autofill_agent.cc
++++ b/components/autofill/content/renderer/autofill_agent.cc
+@@ -1682,6 +1682,52 @@ bool AutofillAgent::ShouldThrottleAskForValuesToFill(
+   return false;
+ }
+ 
++#if BUILDFLAG(IS_OHOS)
++namespace {
++
++// On first focus the renderer can see the login widget before the password
++// manager has classified its hidden password and visible new-password. Don't
++// query contact/history for the username in that interval. This is only a
++// suppression hint, never permission to offer credentials or fill a field.
++bool IsPendingLoginUsername(const FormData& form,
++                            const FormFieldData& field) {
++  if (!field.value().empty() ||
++      (field.form_control_type() != FormControlType::kInputText &&
++       field.form_control_type() != FormControlType::kInputEmail &&
++       field.form_control_type() != FormControlType::kInputTelephone)) {
++    return false;
++  }
++
++  bool username = false;
++  bool hidden_password = false;
++  bool visible_password = false;
++  for (const auto& input : form.fields()) {
++    if (!input.IsPasswordInputElement()) {
++      if (input.is_visible() && input.IsTextInputElement()) {
++        if (input.renderer_id() != field.renderer_id() || visible_password)
++          return false;
++        username = true;
++      }
++      continue;
++    }
++    if (!input.is_visible()) {
++      if (hidden_password)
++        return false;
++      hidden_password = true;
++    } else {
++      if (visible_password || !input.is_enabled() || input.is_readonly() ||
++          input.autocomplete_attribute() != "new-password") {
++        return false;
++      }
++      visible_password = true;
++    }
++  }
++  return username && hidden_password && visible_password;
++}
++
++}  // namespace
++#endif
++
+ void AutofillAgent::ShowSuggestions(
+     const WebFormControlElement& element,
+     AutofillSuggestionTriggerSource trigger_source,
+@@ -1766,6 +1812,18 @@ void AutofillAgent::ShowSuggestions(
+   }
+   auto& [form, field] = *form_and_field;
+ 
++#if BUILDFLAG(IS_OHOS)
++  // Leave the first query slot available for the password manager. Both
++  // a user tap and the phone keyboard reopening use this trigger.
++  if (!password_request &&
++      trigger_source ==
++          AutofillSuggestionTriggerSource::kFormControlElementClicked &&
++      element.GetDocument().IsSecureContext() &&
++      IsPendingLoginUsername(form, field)) {
++    return;
++  }
++#endif
++
+   if (ShouldThrottleAskForValuesToFill(field.renderer_id(), trigger_source)) {
+     return;
+   }
+diff --git a/components/autofill/content/renderer/password_autofill_agent.cc b/components/autofill/content/renderer/password_autofill_agent.cc
+index d33d43378a..6723c26ef8 100644
+--- a/components/autofill/content/renderer/password_autofill_agent.cc
++++ b/components/autofill/content/renderer/password_autofill_agent.cc
+@@ -1657,6 +1657,20 @@ void PasswordAutofillAgent::ApplyFillDataOnParsingCompletion(
+     return;
+   }
+ 
++#if BUILDFLAG(IS_OHOS)
++  // A site can reuse a form (including the unowned form) when switching
++  // from SMS to password login. Allow the first new credential binding to
++  // refresh suggestions on the field the user has already selected.
++  if (form_data.wait_for_username && username_element && password_element &&
++      (username_element.Focused() || password_element.Focused())) {
++    const auto previous = web_input_to_password_info_.find(
++        GetFieldRendererId(username_element));
++    if (previous == web_input_to_password_info_.end() ||
++        previous->second.password_field_id != GetFieldRendererId(password_element)) {
++      times_received_fill_data_.erase(form_data.form_renderer_id);
++    }
++  }
++#endif
+   times_received_fill_data_[form_data.form_renderer_id]++;
+   StoreDataForFillOnAccountSelect(form_data, username_element,
+                                   password_element);
 diff --git a/components/autofill/core/browser/BUILD.gn b/components/autofill/core/browser/BUILD.gn
 index 659d266af9..e3e8493284 100644
 --- a/components/autofill/core/browser/BUILD.gn
@@ -4855,10 +4956,55 @@ index 96544b532f..b74991d277 100644
    // scanner on their devices, second check
    // `kBiometricAuthenticationBeforeFilling` ensures that toggle in settings
 diff --git a/components/password_manager/core/browser/password_form_filling.cc b/components/password_manager/core/browser/password_form_filling.cc
-index aeb8155079..3e93a49ecc 100644
+index aeb8155079..8aa25ed39a 100644
 --- a/components/password_manager/core/browser/password_form_filling.cc
 +++ b/components/password_manager/core/browser/password_form_filling.cc
-@@ -228,7 +228,8 @@ LikelyFormFilling SendFillInformationToRenderer(
+@@ -143,6 +143,44 @@ bool IsEligibleForPasswordChange(PasswordManagerClient* client,
+ 
+ }  // namespace
+ 
++#if BUILDFLAG(IS_OHOS)
++autofill::FieldRendererId VisibleLoginPasswordForSelection(
++    const PasswordForm& form) {
++  // Some login widgets put a zero-sized password before the actual input
++  // and mark the latter new-password. Don't alter the parser's save/update
++  // classification, or reinterpret a sign-up or a real password change.
++  if (form.only_for_fallback || !form.username_element_renderer_id ||
++      !form.password_element_renderer_id ||
++      !form.new_password_element_renderer_id ||
++      form.confirmation_password_element_renderer_id ||
++      !form.url.SchemeIs("https")) {
++    return {};
++  }
++  bool username = false;
++  bool hidden_current = false;
++  autofill::FieldRendererId visible;
++  for (const auto& field : form.form_data.fields()) {
++    const bool usable = field.is_visible() && field.is_focusable() &&
++                        field.is_enabled() && !field.is_readonly() &&
++                        !field.bounds().IsEmpty();
++    if (field.renderer_id() == form.username_element_renderer_id) {
++      username = usable && !field.IsPasswordInputElement();
++    }
++    if (!field.IsPasswordInputElement())
++      continue;
++    if (field.renderer_id() == form.password_element_renderer_id) {
++      hidden_current = !field.is_visible();
++    } else if (field.renderer_id() == form.new_password_element_renderer_id &&
++               usable) {
++      visible = field.renderer_id();
++    } else {
++      return {};
++    }
++  }
++  return username && hidden_current ? visible : autofill::FieldRendererId();
++}
++#endif
++
+ LikelyFormFilling SendFillInformationToRenderer(
+     PasswordManagerClient* client,
+     PasswordManagerDriver* driver,
+@@ -228,7 +266,8 @@ LikelyFormFilling SendFillInformationToRenderer(
        WaitForUsernameReason::kDontWait;
    if (client->IsOffTheRecord()) {
      wait_for_username_reason = WaitForUsernameReason::kIncognitoMode;
@@ -4868,6 +5014,56 @@ index aeb8155079..3e93a49ecc 100644
    } else if (client->GetPasswordFeatureManager()
                   ->IsBiometricAuthenticationBeforeFillingEnabled()) {
      wait_for_username_reason = WaitForUsernameReason::kBiometricAuthentication;
+@@ -283,6 +322,10 @@ LikelyFormFilling SendFillInformationToRenderer(
+   bool wait_for_username = true;
+ #endif  // !BUILDFLAG(IS_IOS) && !defined(ANDROID)
+ 
++#if BUILDFLAG(IS_OHOS)
++  if (VisibleLoginPasswordForSelection(observed_form))
++    wait_for_username = true;
++#endif
+   if (wait_for_username) {
+     metrics_recorder->RecordFillEvent(
+         PasswordFormMetricsRecorder::kManagerFillEventBlockedOnInteraction);
+@@ -324,6 +367,12 @@ PasswordFormFillData CreatePasswordFormFillData(
+ 
+     result.password_element_renderer_id =
+         form_on_page.password_element_renderer_id;
++#if BUILDFLAG(IS_OHOS)
++    if (wait_for_username) {
++      if (auto visible = VisibleLoginPasswordForSelection(form_on_page))
++        result.password_element_renderer_id = visible;
++    }
++#endif
+   }
+ 
+   if (preferred_match) {
+diff --git a/components/password_manager/core/browser/password_form_filling.h b/components/password_manager/core/browser/password_form_filling.h
+index 5b4772fd65..a538917937 100644
+--- a/components/password_manager/core/browser/password_form_filling.h
++++ b/components/password_manager/core/browser/password_form_filling.h
+@@ -7,6 +7,7 @@
+ 
+ #include "base/containers/span.h"
+ #include "base/memory/raw_ptr.h"
++#include "build/build_config.h"
+ #include "components/autofill/core/common/unique_ids.h"
+ 
+ namespace autofill {
+@@ -24,6 +25,13 @@ class PasswordManagerDriver;
+ struct StoredCredential;
+ struct PasswordForm;
+ 
++#if BUILDFLAG(IS_OHOS)
++// A manual selection may target the only visible password in a login form
++// with a hidden current-password control. Never use this for page-load fills.
++autofill::FieldRendererId VisibleLoginPasswordForSelection(
++    const PasswordForm& form);
++#endif
++
+ // Enum detailing the browser process' best belief what kind of credential
+ // filling is used in the renderer for a given password form.
+ //
 diff --git a/components/password_manager/core/browser/password_manager.cc b/components/password_manager/core/browser/password_manager.cc
 index 6b6712f893..954c705f76 100644
 --- a/components/password_manager/core/browser/password_manager.cc

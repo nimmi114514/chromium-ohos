@@ -28525,10 +28525,10 @@ index 0000000000..67a6b73e4b
 +}
 diff --git a/ohos/adapter/window/app_window_adapter.cc b/ohos/adapter/window/app_window_adapter.cc
 new file mode 100644
-index 0000000000..7bf15dee93
+index 0000000000..6488690d56
 --- /dev/null
 +++ b/ohos/adapter/window/app_window_adapter.cc
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,341 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -28680,6 +28680,14 @@ index 0000000000..7bf15dee93
 +void AppWindowAdapter::SetCaptionHeight(int32_t id, int32_t height_px) {
 +  if (auto* func = ohos::adapter::GetJSFunction("AppWindow.SetCaptionHeight")) {
 +    func->InvokeAsync<void>(id, height_px);
++  }
++}
++
++void AppWindowAdapter::SetStatusBarColor(int32_t id,
++                                         int32_t rgb,
++                                         bool light_icons) {
++  if (auto* func = ohos::adapter::GetJSFunction("AppWindow.SetStatusBarColor")) {
++    func->InvokeAsync<void>(id, rgb, light_icons);
 +  }
 +}
 +
@@ -28864,10 +28872,10 @@ index 0000000000..7bf15dee93
 +}  // namespace ohos::adapter::window
 diff --git a/ohos/adapter/window/app_window_adapter.h b/ohos/adapter/window/app_window_adapter.h
 new file mode 100644
-index 0000000000..8f497562bc
+index 0000000000..32e07fe8a3
 --- /dev/null
 +++ b/ohos/adapter/window/app_window_adapter.h
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,91 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -28934,6 +28942,7 @@ index 0000000000..8f497562bc
 +                       int32_t id);
 +  void SetTitle(const std::string& title, int32_t id);
 +  void SetCaptionHeight(int32_t id, int32_t height_px);
++  void SetStatusBarColor(int32_t id, int32_t rgb, bool light_icons);
 +  bool Relaunch();
 +  void StartWindowMoving(int32_t id);
 +  std::vector<std::string> GetWindowsByCoordinate(
