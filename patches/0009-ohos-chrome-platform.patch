@@ -5799,7 +5799,7 @@ index 94984d02f9..f297039c21 100644
      return false;
    }
 diff --git a/chrome/browser/password_manager/chrome_webauthn_credentials_delegate.cc b/chrome/browser/password_manager/chrome_webauthn_credentials_delegate.cc
-index f58979e84c..b4aaa82817 100644
+index f58979e84c..45f0d282c5 100644
 --- a/chrome/browser/password_manager/chrome_webauthn_credentials_delegate.cc
 +++ b/chrome/browser/password_manager/chrome_webauthn_credentials_delegate.cc
 @@ -3,6 +3,7 @@
@@ -5822,7 +5822,7 @@ index f58979e84c..b4aaa82817 100644
 +    using Destination = content::PhonePasskeyChooser::Destination;
 +    offer->picker = chooser->Choose(
 +        web_contents_, authenticator_delegate->dialog_model()->relying_party_id,
-+        false, true, false, security_key_or_hybrid_flow_available_.value(),
++        false, {}, true, false, security_key_or_hybrid_flow_available_.value(),
 +        base::BindOnce([](base::WeakPtr<ChromeWebAuthnCredentialsDelegate> self,
 +                          base::UnguessableToken token, Destination choice) {
 +          if (!self)
@@ -16916,7 +16916,7 @@ index cbcde9c6e6..f8ccbf0591 100644
    if (transport_availability_.ble_status ==
        BleStatus::kPendingPermissionRequest) {
 diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
-index 6c8b888328..5f572bce46 100644
+index 6c8b888328..6bab1d04d7 100644
 --- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
 +++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
 @@ -16,6 +16,13 @@
@@ -16933,12 +16933,18 @@ index 6c8b888328..5f572bce46 100644
  #include "base/check_op.h"
  #include "base/compiler_specific.h"
  #include "base/containers/span.h"
-@@ -130,6 +137,68 @@ using TransportAvailabilityInfo =
+@@ -130,6 +137,86 @@ using TransportAvailabilityInfo =
  
  namespace {
  
 +// The UI never receives the challenge, credential IDs or authenticator output.
 +// Keep the chooser scoped to this tab and dismiss it when the request ends.
++bool SkipGpmPasskeyCreationForOwnAccount(
++    device::FidoRequestType request_type,
++    const std::string& rp_id,
++    std::string_view user_name,
++    const CoreAccountInfo& primary_account_info);
++
 +class OhosPasskeyChooser final : public content::PhonePasskeyChooser {
 + public:
 +  void Notify(content::WebContents* tab, const char* event) override {
@@ -16948,6 +16954,7 @@ index 6c8b888328..5f572bce46 100644
 +  base::ScopedClosureRunner Choose(content::WebContents* tab,
 +                                   const std::string& rp_id,
 +                                   bool create,
++                                   std::string_view user_name,
 +                                   bool system,
 +                                   bool google,
 +                                   bool external,
@@ -16958,6 +16965,17 @@ index 6c8b888328..5f572bce46 100644
 +          password_manager::prefs::kCredentialsEnableService) &&
 +          profile->GetPrefs()->GetBoolean(
 +              password_manager::prefs::kCredentialsEnablePasskeys);
++      // Apply the same eligibility check as ConfigureDiscoveries before
++      // offering Google in the platform picker.
++      if (google) {
++        auto* identity = IdentityManagerFactory::GetForProfile(
++            profile->GetOriginalProfile());
++        const auto consent = signin::ConsentLevel::kSignin;
++        google = identity && identity->HasPrimaryAccount(consent) &&
++                 !SkipGpmPasskeyCreationForOwnAccount(
++                     device::FidoRequestType::kMakeCredential, rp_id,
++                     user_name, identity->GetPrimaryAccountInfo(consent));
++      }
 +    } else if (google) {
 +      auto* model = PasskeyModelFactory::GetForProfile(profile);
 +      if (model && model->IsReady()) {
@@ -17002,7 +17020,7 @@ index 6c8b888328..5f572bce46 100644
  ChromeAuthenticatorRequestDelegate::TestObserver* g_observer = nullptr;
  
  static constexpr char kGoogleRpId[] = "google.com";
-@@ -434,6 +503,11 @@ ChromeAuthenticatorRequestDelegate::ChromeAuthenticatorRequestDelegate(
+@@ -434,6 +521,11 @@ ChromeAuthenticatorRequestDelegate::ChromeAuthenticatorRequestDelegate(
            GetRenderFrameHost())),
        barrier_(
            std::make_unique<UiReadinessBarrier>(this, dialog_model_.get())) {
@@ -17014,7 +17032,7 @@ index 6c8b888328..5f572bce46 100644
    dialog_model_->observers.AddObserver(this);
    if (g_observer) {
      g_observer->Created(this);
-@@ -710,6 +784,7 @@ void ChromeAuthenticatorRequestDelegate::ConfigureDiscoveries(
+@@ -710,6 +802,7 @@ void ChromeAuthenticatorRequestDelegate::ConfigureDiscoveries(
      // Creating credentials in GPM can be disabled by policy, but get() is
      // always allowed.
      const bool enclave_create_enabled =

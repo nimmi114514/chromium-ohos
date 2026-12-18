@@ -120935,7 +120935,7 @@ index 1ef552b30e..4c025c0f0b 100644
  }
  
 diff --git a/content/browser/webauth/authenticator_common_impl.cc b/content/browser/webauth/authenticator_common_impl.cc
-index 9e4649349b..74c97418af 100644
+index 9e4649349b..88be03abf4 100644
 --- a/content/browser/webauth/authenticator_common_impl.cc
 +++ b/content/browser/webauth/authenticator_common_impl.cc
 @@ -3,6 +3,7 @@
@@ -120969,7 +120969,7 @@ index 9e4649349b..74c97418af 100644
    std::string client_data_json;
    url::Origin caller_origin;
    std::string relying_party_id;
-@@ -886,6 +896,105 @@ std::unique_ptr<AuthenticatorCommon> AuthenticatorCommon::Create(
+@@ -886,6 +896,112 @@ std::unique_ptr<AuthenticatorCommon> AuthenticatorCommon::Create(
        AuthenticatorCommonImpl::ServingRequestsFor::kInternalUses);
  }
  
@@ -121037,8 +121037,15 @@ index 9e4649349b..74c97418af 100644
 +          return;
 +        }
 +        state.phone_prompt = true;
++        std::string_view user_name;
++        if (create) {
++          const auto& user = std::get<device::CtapMakeCredentialRequest>(
++              state.ctap_request).user;
++          if (user.name)
++            user_name = *user.name;
++        }
 +        state.phone_offer = chooser->Choose(
-+            tab, state.relying_party_id, create, system, google,
++            tab, state.relying_party_id, create, user_name, system, google,
 +            state.phone_external, base::BindOnce(
 +                [](base::WeakPtr<AuthenticatorCommonImpl> self, RequestKey key,
 +                   WeakDocumentPtr document, bool google,
@@ -121075,7 +121082,7 @@ index 9e4649349b..74c97418af 100644
  AuthenticatorCommonImpl::AuthenticatorCommonImpl(
      RenderFrameHost* render_frame_host,
      ServingRequestsFor serving_requests_for)
-@@ -1522,12 +1631,61 @@ void AuthenticatorCommonImpl::ContinueMakeCredentialAfterRpIdCheck(
+@@ -1522,12 +1638,61 @@ void AuthenticatorCommonImpl::ContinueMakeCredentialAfterRpIdCheck(
          device::AttestationConveyancePreference::kEnterpriseApprovedByBrowser;
    }
    ctap_make_credential_request->attestation_preference = attestation;
@@ -121141,7 +121148,7 @@ index 9e4649349b..74c97418af 100644
  }
  
  void AuthenticatorCommonImpl::
-@@ -2071,6 +2229,12 @@ void AuthenticatorCommonImpl::ContinueGetAssertionAfterRpIdCheck(
+@@ -2071,6 +2236,12 @@ void AuthenticatorCommonImpl::ContinueGetAssertionAfterRpIdCheck(
  
    req_state_->request_delegate->SetCredentialIdFilter(
        public_key_options->allow_credentials);
@@ -121154,7 +121161,7 @@ index 9e4649349b..74c97418af 100644
    if (options->mediation == Mediation::CONDITIONAL) {
      // Conditional mediation requests can only be fulfilled by discoverable
      // credentials. The provided allowCredentials list is stripped and will be
-@@ -2157,12 +2321,79 @@ void AuthenticatorCommonImpl::ContinueGetAssertionAfterRpIdCheck(
+@@ -2157,12 +2328,79 @@ void AuthenticatorCommonImpl::ContinueGetAssertionAfterRpIdCheck(
    ctap_get_assertion_options->large_blob_write =
        public_key_options->extensions->large_blob_write;
    ctap_get_assertion_options->hints = std::move(public_key_options->hints);
@@ -121238,7 +121245,7 @@ index 9e4649349b..74c97418af 100644
  }
  
  void AuthenticatorCommonImpl::
-@@ -2246,15 +2477,7 @@ void AuthenticatorCommonImpl::GetClientCapabilities(
+@@ -2246,15 +2484,7 @@ void AuthenticatorCommonImpl::GetClientCapabilities(
  
  void AuthenticatorCommonImpl::IsHybridTransportSupported(
      base::OnceCallback<void(bool)> callback) {
@@ -121255,7 +121262,7 @@ index 9e4649349b..74c97418af 100644
  }
  
  void AuthenticatorCommonImpl::IsUvpaaAvailableInternal(
-@@ -2319,6 +2542,14 @@ void AuthenticatorCommonImpl::ContinueIsUvpaaAfterOverrideCheck(
+@@ -2319,6 +2549,14 @@ void AuthenticatorCommonImpl::ContinueIsUvpaaAfterOverrideCheck(
  #elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
    IsUVPlatformAuthenticatorAvailable(std::move(uma_decorated_callback));
  #else
@@ -121270,7 +121277,7 @@ index 9e4649349b..74c97418af 100644
    std::move(uma_decorated_callback).Run(false);
  #endif
  }
-@@ -2991,6 +3222,10 @@ void AuthenticatorCommonImpl::BeginRequestTimeout(
+@@ -2991,6 +3229,10 @@ void AuthenticatorCommonImpl::BeginRequestTimeout(
  }
  
  void AuthenticatorCommonImpl::OnTimeout() {
@@ -121295,10 +121302,10 @@ index df5745f783..b430fddb78 100644
        bool available);
 diff --git a/content/browser/webauth/phone_passkeys.h b/content/browser/webauth/phone_passkeys.h
 new file mode 100644
-index 0000000000..afe4e38e18
+index 0000000000..68f8407b79
 --- /dev/null
 +++ b/content/browser/webauth/phone_passkeys.h
-@@ -0,0 +1,411 @@
+@@ -0,0 +1,440 @@
 +// HarmonyOS system passkeys. The browser process must have the web FIDO2 grant.
 +#ifndef CONTENT_BROWSER_WEBAUTH_PHONE_PASSKEYS_H_
 +#define CONTENT_BROWSER_WEBAUTH_PHONE_PASSKEYS_H_
@@ -121321,6 +121328,7 @@ index 0000000000..afe4e38e18
 +#include "crypto/hash.h"
 +#include "device/fido/attestation_object.h"
 +#include "device/fido/authenticator_data.h"
++#include "device/fido/public/fido_transport_protocol.h"
 +#include "net/base/url_util.h"
 +#include "third_party/blink/public/mojom/webauthn/authenticator.mojom.h"
 +#include "url/origin.h"
@@ -121448,14 +121456,42 @@ index 0000000000..afe4e38e18
 +      base::Minutes(10)).InMilliseconds());
 +}
 +
-+// Transport hints are optional but credential IDs must never be dropped.
++// The NDK and Chromium assign different numbers to internal and hybrid.
++inline std::optional<FIDO2_AuthenticatorTransport> Transport(
++    device::FidoTransportProtocol value) {
++  using Protocol = device::FidoTransportProtocol;
++  switch (value) {
++    case Protocol::kInternal: return FIDO2_INTERNAL;
++    case Protocol::kHybrid: return FIDO2_HYBRID;
++    case Protocol::kUsbHumanInterfaceDevice: return FIDO2_USB;
++    case Protocol::kBluetoothLowEnergy: return FIDO2_BLE;
++    case Protocol::kNearFieldCommunication: return FIDO2_NFC;
++    case Protocol::kSmartCard: return FIDO2_SMART_CARD;
++    case Protocol::kDeprecatedAoa: break;
++  }
++  return std::nullopt;
++}
++
++// Preserve every ID. Both the descriptors and their transport arrays must
++// outlive the synchronous NDK call. The request owns the ID buffers.
 +struct Descriptors {
 +  std::vector<FIDO2_PublicKeyCredentialDescriptor> entries;
++  std::vector<std::vector<FIDO2_AuthenticatorTransport>> transports;
 +  FIDO2_PublicKeyCredentialDescriptorArray Bind(
 +      std::vector<device::PublicKeyCredentialDescriptor>& list) {
++    entries.clear();
++    transports.clear();
 +    entries.reserve(list.size());
-+    for (auto& item : list)
-+      entries.push_back({FIDO2_PUBLIC_KEY, Input(item.id), {}});
++    transports.reserve(list.size());
++    for (auto& item : list) {
++      auto& hints = transports.emplace_back();
++      for (auto protocol : item.transports) {
++        if (auto hint = Transport(protocol))
++          hints.push_back(*hint);
++      }
++      entries.push_back({FIDO2_PUBLIC_KEY, Input(item.id),
++                         {base::checked_cast<uint32_t>(hints.size()), hints.data()}});
++    }
 +    return {base::checked_cast<uint32_t>(entries.size()), entries.data()};
 +  }
 +};
@@ -122172,14 +122208,16 @@ index 070c3b83b4..a1d1996fc1 100644
      return std::make_unique<DesktopCapturerAsh>();
 diff --git a/content/public/browser/phone_passkey_offer.h b/content/public/browser/phone_passkey_offer.h
 new file mode 100644
-index 0000000000..9042ff0b3b
+index 0000000000..9dd3fee146
 --- /dev/null
 +++ b/content/public/browser/phone_passkey_offer.h
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,101 @@
 +// One conditional passkey offer per phone tab. Only the label and row index
 +// reach ArkUI. The challenge and the single-use selection stay in content.
 +#ifndef CONTENT_PUBLIC_BROWSER_PHONE_PASSKEY_OFFER_H_
 +#define CONTENT_PUBLIC_BROWSER_PHONE_PASSKEY_OFFER_H_
++
++#include <string_view>
 +
 +#include "base/functional/bind.h"
 +#include "base/functional/callback_helpers.h"
@@ -122216,6 +122254,7 @@ index 0000000000..9042ff0b3b
 +  virtual base::ScopedClosureRunner Choose(WebContents* tab,
 +                                           const std::string& rp_id,
 +                                           bool create,
++                                           std::string_view user_name,
 +                                           bool system,
 +                                           bool google,
 +                                           bool external,

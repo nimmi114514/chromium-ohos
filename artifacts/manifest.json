@@ -1,5 +1,5 @@
 {
-  "created": "2026-12-17T16:38:11.290763+00:00",
+  "created": "2026-12-18T08:53:20.588362+00:00",
   "chromiumVersion": "158.0.8116.0",
   "chromiumRevision": "566635fe3ce2912169a6ca76a00a7ee1d8e400e9",
   "api": 26,
@@ -11,12 +11,12 @@
   "hap": {
     "path": "chromium-158.0.8116.0-ohos-api26-arm64-release-signed.hap",
     "size": 201118108,
-    "sha256": "74adc9e9f903a8225bb483f364adacd747addc41353066e6c77be76f1a235b17"
+    "sha256": "6393eb83f272f86b8f4e71d3fa44a874f05ee282ba121eece1d4aae186641a35"
   },
   "unsignedHap": {
     "path": "chromium-158.0.8116.0-ohos-api26-arm64-release-unsigned.hap",
-    "size": 201062662,
-    "sha256": "74d5558ed559e7920cdf235f22df236832aca77d654d5d056c83d05ae8a3a3db"
+    "size": 201064666,
+    "sha256": "e8dbc99813e4594c27697da9b978368736b6902c8046dc97367a3c7e51b7d8fb"
   },
   "nativeLibraries": [
     {
@@ -31,10 +31,10 @@
     },
     {
       "path": "libs/arm64-v8a/libchrome_main_web.so",
-      "sha256": "269a1aca262b6af9a691ccd7eb1b2105c92dbe531e46554127097690f317f74f",
+      "sha256": "99926fa73be024319201fae5b1325c12e08132153d2183b3e372fc49b1a17283",
       "sizeBytes": 254106632,
       "zipCompressionMethod": 8,
-      "buildSourceSha256": "2ddd9dfde5478879a10682e3af2f078c838b948fefb8749a56a6731b89ce170b",
+      "buildSourceSha256": "9adcd4142d7e83d096cbb3bb36c7b77f67066b5d8af0de40ee7f5464da0e312b",
       "allocatedSectionsMatchBuild": true,
       "allocatedSectionsChecked": 27,
       "symbolsStripped": true
@@ -42,7 +42,7 @@
   ],
   "nativeBuildIds": {
     "libadapter.so": "ee0edaf4d92bc3c5a8bf6692721c1b967d3db0f8",
-    "libchrome_main_web.so": "1d5c48316d63e6d47b01431d3af149556e5f9a5b"
+    "libchrome_main_web.so": "1b306a9a57f566c891c3580ae63b5c262b7ffcab"
   },
   "resources": [
     {
@@ -1216,7 +1216,7 @@
     "compileSdkVersion": "26.0.0.105",
     "minAPIVersion": 260000026,
     "targetAPIVersion": 260000026,
-    "versionName": "1.1.0",
+    "versionName": "1.1.1",
     "debug": false,
     "deviceTypes": [
       "2in1",
