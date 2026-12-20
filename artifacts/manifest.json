@@ -1,5 +1,5 @@
 {
-  "created": "2026-12-18T08:53:20.588362+00:00",
+  "created": "2026-12-20T07:06:36.274837+00:00",
   "chromiumVersion": "158.0.8116.0",
   "chromiumRevision": "566635fe3ce2912169a6ca76a00a7ee1d8e400e9",
   "api": 26,
@@ -10,21 +10,21 @@
   "runtimeValidation": "pending",
   "hap": {
     "path": "chromium-158.0.8116.0-ohos-api26-arm64-release-signed.hap",
-    "size": 201118108,
-    "sha256": "6393eb83f272f86b8f4e71d3fa44a874f05ee282ba121eece1d4aae186641a35"
+    "size": 193307030,
+    "sha256": "1c698d8aecd190696fde1767fb240a248ce841ccb6d94bd296c63bb540bebec6"
   },
   "unsignedHap": {
     "path": "chromium-158.0.8116.0-ohos-api26-arm64-release-unsigned.hap",
-    "size": 201064666,
-    "sha256": "e8dbc99813e4594c27697da9b978368736b6902c8046dc97367a3c7e51b7d8fb"
+    "size": 193250464,
+    "sha256": "5762ee1f0a9b4c65e0621021f1f4b03023dd2cdee6a73f31ecca4ab73458d2e6"
   },
   "nativeLibraries": [
     {
       "path": "libs/arm64-v8a/libadapter.so",
-      "sha256": "2b561eb5da763fb601b3c111dec31b67436e4971202b78a99eed4597389802cf",
-      "sizeBytes": 1465792,
+      "sha256": "c914ee87df4d5c9b56bed7ebabbad04a1251fb72497a61a9ddc46cd193277ca5",
+      "sizeBytes": 1466288,
       "zipCompressionMethod": 8,
-      "buildSourceSha256": "ee87ee2f22399ede664a38a4a83379b5f526c049f6c1ef5a4bae8ea446371cb7",
+      "buildSourceSha256": "5ef60650ce9c7c1aab05855c1e1a4d9fb7c5db7d82563305b70c693691ad9217",
       "allocatedSectionsMatchBuild": true,
       "allocatedSectionsChecked": 25,
       "symbolsStripped": true
@@ -41,7 +41,7 @@
     }
   ],
   "nativeBuildIds": {
-    "libadapter.so": "ee0edaf4d92bc3c5a8bf6692721c1b967d3db0f8",
+    "libadapter.so": "c0df414cce8ff9c8a5c8d45611b5d6f77969a0c6",
     "libchrome_main_web.so": "1b306a9a57f566c891c3580ae63b5c262b7ffcab"
   },
   "resources": [

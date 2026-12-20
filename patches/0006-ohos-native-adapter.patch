@@ -27191,10 +27191,10 @@ index 0000000000..740c7d722f
 +}
 diff --git a/ohos/adapter/web_entry/chrome/chrome_loader.cc b/ohos/adapter/web_entry/chrome/chrome_loader.cc
 new file mode 100644
-index 0000000000..ef011edb1f
+index 0000000000..b196435ea0
 --- /dev/null
 +++ b/ohos/adapter/web_entry/chrome/chrome_loader.cc
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,158 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -27225,6 +27225,10 @@ index 0000000000..ef011edb1f
 + */
 +
 +#include "ohos/adapter/web_entry/chrome/chrome_loader.h"
++#include <sys/mman.h>
++#include <unistd.h>
++
++#include <cerrno>
 +#include <string>
 +#include <vector>
 +
@@ -27239,7 +27243,7 @@ index 0000000000..ef011edb1f
 +namespace ohos::adapter::web_entry {
 +namespace {
 +__attribute__((no_sanitize("cfi", "cfi-icall")))
-+bool CheckAdvSecMode() {
++bool SecurityModeAllowsJit() {
 +  uint32_t mode = -1;
 +  common::SharedLibrary shared_library_("/system/lib64/platformsdk/",
 +                                        "dsmm_innersdk.z");
@@ -27250,24 +27254,43 @@ index 0000000000..ef011edb1f
 +  if (fn != nullptr) {
 +    result = fn("default", 7, "default", 7, &mode);
 +  }
-+  const bool enabled = result == 0 && mode == 1;
-+  LOGI("JIT gate: advanced_security=%{public}d api_result=%{public}d mode=%{public}u",
-+       enabled, result, mode);
-+  return enabled;
++  // A missing API, failed query or unknown mode cannot establish JIT support.
++  LOGI("JIT gate: api_result=%{public}d mode=%{public}u", result, mode);
++  return result == 0 && mode == 0;
++}
++
++bool CanSetJitPagePermissions() {
++  // Mirror V8's anonymous code range and permission transitions without
++  // writing or executing any code. Always release the temporary page.
++  const long page_size = sysconf(_SC_PAGESIZE);
++  if (page_size <= 0) {
++    return false;
++  }
++  const size_t size = static_cast<size_t>(page_size);
++  void* page = mmap(nullptr, size, PROT_NONE,
++                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++  if (page == MAP_FAILED) {
++    LOGI("JIT reservation failed: errno=%{public}d", errno);
++    return false;
++  }
++  const bool allowed =
++      mprotect(page, size, PROT_READ | PROT_WRITE | PROT_EXEC) == 0 &&
++      mprotect(page, size, PROT_READ | PROT_EXEC) == 0;
++  const int error = allowed ? 0 : errno;
++  const bool released = munmap(page, size) == 0;
++  LOGI("JIT page check: errno=%{public}d released=%{public}d", error, released);
++  return allowed && released;
 +}
 +}  // namespace
 +
 +bool ShouldDisableJit() {
-+  if (CheckAdvSecMode()) {
++  if (!SecurityModeAllowsJit()) {
 +    return true;
 +  }
-+  const int32_t permission = OH_AT_CheckSelfPermission(
++  const bool permission = OH_AT_CheckSelfPermission(
 +      PermissionConstants::ALLOW_WRITABLE_CODE_MEMORY);
 +  LOGI("JIT permission check: writable_code_memory=%{public}d", permission);
-+  if (!permission) {
-+    return true;
-+  }
-+  return false;
++  return !permission || !CanSetJitPagePermissions();
 +}
 +
 +std::string ChromeMainLoader::GetEntryPoint(int process_type) {
@@ -27316,16 +27339,14 @@ index 0000000000..ef011edb1f
 +    ohos::adapter::device_info::DeviceInfo::GetInstance().GetDeviceType();
 +  // Native IPC child processes are supported on tablets from API 14.
 +  // Keep the older firmware fallback separate from the API 19 JIT policy.
-+  if (device_type == ohos::adapter::device_info::DeviceType::_TABLET) {
-+    if (ohos::adapter::device_info::DeviceInfo::SdkApi() <
-+        ohos::adapter::device_info::SDK_VERSION_19) {
-+          args.emplace_back("--js-flags=--jitless");
-+    }    
-+    if (ohos::adapter::device_info::DeviceInfo::SdkApi() < 14) {
-+      args.push_back("--in-process-gpu");
-+    }
++  const bool tablet =
++      device_type == ohos::adapter::device_info::DeviceType::_TABLET;
++  const int sdk = ohos::adapter::device_info::DeviceInfo::SdkApi();
++  if (tablet && sdk < 14) {
++    args.push_back("--in-process-gpu");
 +  }
-+  if (ShouldDisableJit()) {
++  if ((tablet && sdk < ohos::adapter::device_info::SDK_VERSION_19) ||
++      ShouldDisableJit()) {
 +    args.emplace_back("--js-flags=--jitless");
 +  }
 +  return args;
