@@ -1,0 +1,779 @@
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+@@ -80,6 +80,8 @@
+ #include "url/origin.h"
+
+ #if BUILDFLAG(IS_OHOS)
++#include "base/command_line.h"
++#include "ohos/adapter/window/pip_window_adapter.h"
+ #include "ohos/adapter/xcomponent/adapter/window_adapter.h"
+ #endif
+
+@@ -325,6 +327,14 @@
+ // static
+ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
+     content::VideoPictureInPictureWindowController* controller) {
++  // Only video PiP opts in. No generic secondary-window interception.
++  const bool phone = base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui");
++  if (phone && (!controller->GetWebContents() ||
++                !controller->GetWebContents()->GetTopLevelNativeWindow() ||
++                !ohos::adapter::window::PipWindowAdapter::GetInstance()
++                     .IsSupportNativePipWindow())) {
++    return nullptr;
++  }
+   // Can't use make_unique(), which doesn't have access to the private
+   // constructor. It's important that the constructor be private, because it
+   // doesn't initialize the object fully.
+@@ -351,6 +361,13 @@
+   // area, overlapping the picture-in-picture controls. Hide them explicitly
+   // for the PiP window.
+   params.caption_button_visible = false;
++  if (phone) {
++    params.pip_parent = controller->GetWebContents()->GetTopLevelNativeWindow();
++    params.pip_controller = controller;
++    params.using_system_floating_window = true;
++    if (!controller->GetSourceBounds().IsEmpty())
++      params.bounds = controller->GetSourceBounds();
++  }
+ #endif
+   params.name = "PictureInPictureWindow";
+   params.layer_type = ui::LAYER_NOT_DRAWN;
+@@ -561,6 +578,8 @@
+ gfx::Size VideoOverlayWindowViews::GetMinimumSize() const {
+   gfx::Size minimum_size = min_size_;
+ #if BUILDFLAG(IS_OHOS)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    return minimum_size;
+   // The native main window can be larger than the requested PiP minimum.
+   // Use the existing VP/DIP system limits before computing bottom/right
+   // placement, rather than correcting asynchronous resize notifications.
+@@ -797,6 +816,9 @@
+
+ void VideoOverlayWindowViews::UpdateControlsVisibility(bool is_visible,
+                                                        bool should_animate) {
++  // The OS owns touch affordances and media controls on the native surface.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui"))
++    is_visible = false;
+   if (is_moving_) {
+     // If we've already queued a visibility change for the same visibility, then
+     // only animate if both should animate (which matches what would have
+--- a/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views.cc
++++ b/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views.cc
+@@ -6,6 +6,27 @@
+
+ #include <memory>
+ #include <utility>
++
++#if BUILDFLAG(IS_OHOS)
++#include <algorithm>
++#include <vector>
++#include "base/command_line.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/base64.h"
++#include "chrome/common/chrome_render_frame.mojom.h"
++#include "components/lens/lens_metadata.mojom.h"
++#include "mojo/public/cpp/bindings/associated_remote.h"
++#include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
++#include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/ui/ohos/phone_browser.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "ui/base/mojom/menu_source_type.mojom.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "base/containers/span.h"
++#include "ui/gfx/text_utils.h"
++#endif
+
+ #include "chrome/browser/defaults.h"
+ #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
+@@ -104,6 +125,115 @@
+ void ChromeWebContentsViewDelegateViews::ShowContextMenu(
+     content::RenderFrameHost& render_frame_host,
+     const content::ContextMenuParams& params) {
++#if BUILDFLAG(IS_OHOS)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    if (params.is_editable)
++      return;
++    const bool page = !params.link_url.is_valid() && !params.has_image_contents;
++    if (page) {
++      using Source = ui::mojom::MenuSourceType;
++      auto* entry = web_contents_->GetController().GetLastCommittedEntry();
++      const auto& agent = web_contents_->GetUserAgentOverride().ua_metadata_override;
++      const bool desktop = entry && entry->GetIsOverridingUserAgent() && agent && !agent->mobile;
++      if (!params.selection_text.empty() ||
++          (params.source_type != Source::kMouse && params.source_type != Source::kKeyboard &&
++           !(params.source_type == Source::kLongPress && desktop)))
++        return;
++    }
++    auto menu = BuildMenu(render_frame_host, params);
++    if (!menu)
++      return;
++    const auto& model = menu->menu_model();
++    std::vector<int> offered;
++    base::ListValue items;
++    static constexpr int kItems[] = {
++        IDC_CONTENT_CONTEXT_OPENLINKNEWTAB, IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD,
++        IDC_CONTENT_CONTEXT_COPYLINKLOCATION, IDC_CONTENT_CONTEXT_COPYLINKTEXT,
++        IDC_CONTENT_CONTEXT_SAVELINKAS, IDC_CONTENT_CONTEXT_OPENIMAGENEWTAB,
++        IDC_CONTENT_CONTEXT_SAVEIMAGEAS, IDC_CONTENT_CONTEXT_COPYIMAGE,
++        IDC_CONTENT_CONTEXT_COPYIMAGELOCATION};
++    static constexpr int kPageItems[] = {IDC_BACK, IDC_FORWARD, IDC_RELOAD, IDC_SAVE_PAGE};
++    const base::span<const int> commands = page ? base::span<const int>(kPageItems)
++                                                : base::span<const int>(kItems);
++    for (int command : commands) {
++      auto index = model.GetIndexOfCommandId(command);
++      if (!index || !model.IsVisibleAt(*index) || !model.IsEnabledAt(*index))
++        continue;
++      const bool in_private = command == IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD;
++      if (in_private && !params.link_url.SchemeIsHTTPOrHTTPS())
++        continue;
++      offered.push_back(command);
++      items.Append(base::DictValue().Set("key", in_private ? "privateLink" : base::NumberToString(command))
++          .Set("label", base::UTF16ToUTF8(gfx::RemoveAccelerator(model.GetLabelAt(*index)))));
++    }
++    if (params.link_url.SchemeIsHTTPOrHTTPS())
++      items.Append(base::DictValue().Set("key", "shareLink").Set("label", ""));
++    if (!items.empty()) {
++      const GURL& url = page ? params.page_url : params.link_url.is_valid() ? params.link_url : params.src_url;
++      auto prompt = base::DictValue().Set("kind", "pageContext")
++          .Set("title", base::UTF16ToUTF8(params.link_text.substr(0, 180)))
++          .Set("body", url.SchemeIsHTTPOrHTTPS() ? url.GetAsReferrer().spec() : std::string())
++          .Set("actions", std::move(items));
++      // Resolve the actual image, including one nested inside a link. The URL
++      // is a label/open target only. Never fetch it through a second loader.
++      const bool image = params.has_image_contents &&
++          params.src_url.SchemeIsHTTPOrHTTPS() &&
++          std::ranges::contains(offered, IDC_CONTENT_CONTEXT_OPENIMAGENEWTAB);
++      if (image)
++        prompt.Set("imageUrl", params.src_url.GetAsReferrer().spec());
++      const int dialog_id = chrome::ShowPhoneSiteDialog(web_contents_, std::move(prompt), base::BindOnce(
++          [](std::unique_ptr<RenderViewContextMenuBase> menu, content::WeakDocumentPtr document,
++             std::vector<int> offered, GURL link, const std::string& choice) {
++            auto* frame = document.AsRenderFrameHostIfValid();
++            if (!frame)
++              return;
++            if (choice == "shareLink" || choice == "privateLink") {
++              const bool in_private = choice == "privateLink";
++              if (in_private) {
++                auto index = menu->menu_model().GetIndexOfCommandId(IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD);
++                if (!std::ranges::contains(offered, IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD) ||
++                    !index || !menu->menu_model().IsEnabledAt(*index))
++                  return;
++              }
++              chrome::DispatchPhoneContextLink(content::WebContents::FromRenderFrameHost(frame), link, in_private);
++              return;
++            }
++            int command;
++            if (!base::StringToInt(choice, &command) || command == IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD ||
++                !std::ranges::contains(offered, command))
++              return;
++            auto index = menu->menu_model().GetIndexOfCommandId(command);
++            if (index && menu->menu_model().IsEnabledAt(*index))
++              menu->ExecuteCommand(command, 0);
++          }, std::move(menu), render_frame_host.GetWeakDocumentPtr(), std::move(offered), params.link_url));
++      if (image && dialog_id) {
++        // Same renderer operation as Android ContextMenuNativeDelegateImpl.
++        // Do not hold up opening the menu for decoding or IPC.
++        mojo::AssociatedRemote<chrome::mojom::ChromeRenderFrame> remote;
++        render_frame_host.GetRemoteAssociatedInterfaces()->GetInterface(&remote);
++        auto* renderer = remote.get();
++        renderer->RequestImageForContextNode(
++            0, gfx::Size(1440, 1440), chrome::mojom::ImageFormat::JPEG, 85,
++            base::BindOnce(
++                [](mojo::AssociatedRemote<chrome::mojom::ChromeRenderFrame>,
++                   content::WeakDocumentPtr doc, int id,
++                   const std::vector<uint8_t>& data, const gfx::Size&,
++                   const gfx::Size& size, const std::string& mime,
++                   std::vector<lens::mojom::LatencyLogPtr>) {
++                  auto* frame = doc.AsRenderFrameHostIfValid();
++                  if (!frame || !frame->IsActive() || data.empty() ||
++                      data.size() > 2 * 1024 * 1024 || mime != "image/jpeg" ||
++                      size.IsEmpty() || size.width() > 1440 || size.height() > 1440)
++                    return;
++                  chrome::UpdatePhoneSiteDialog(
++                      content::WebContents::FromRenderFrameHost(frame), id,
++                      base::DictValue().Set("imagePreviewData", base::Base64Encode(data)));
++                }, std::move(remote), render_frame_host.GetWeakDocumentPtr(), dialog_id));
++      }
++    }
++    return;
++  }
++#endif
+   BuildMenuAsync(render_frame_host, params,
+                  base::BindOnce(&ChromeWebContentsViewDelegateViews::ShowMenu,
+                                 weak_ptr_factory_.GetWeakPtr()));
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+@@ -359,7 +359,11 @@
+         GetContentClient()->browser()->CreateWindowForVideoPictureInPicture(
+             this);
+   }
+-  DCHECK(window_) << "Picture in Picture requires a valid window.";
++  if (!window_) {
++    session_remote->reset();
++    OnLeavingPictureInPicture(false);
++    return PictureInPictureResult::kNotSupported;
++  }
+
+   // If this is an immersive Picture-in-Picture session, set the immersive
+   // options on the window.
+--- a/media/base/media_switches.cc
++++ b/media/base/media_switches.cc
+@@ -379,7 +379,7 @@
+ // Allows the AutoPictureInPictureTabHelper to automatically enter
+ // picture-in-picture when a webpage is occluded by another window.
+ BASE_FEATURE(kAutoPictureInPictureOnWindowOccluded,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+
+ // Enables showing auto picture-in-picture permission details in page info.
+ BASE_FEATURE(kAutoPictureInPicturePageInfoDetails,
+--- a/ui/ozone/platform/ohos/host/ohos_pip_window.cc
++++ b/ui/ozone/platform/ohos/host/ohos_pip_window.cc
+@@ -32,7 +32,14 @@
+ #include <napi/native_api.h>
+ #include <native_window/external_window.h>
+
++#include <atomic>
++#include <map>
++#include <memory>
+ #include <string>
++
++#include "base/functional/callback_helpers.h"
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
+
+ #include "base/ohos/task_scheduler/task_runner_ohos.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -61,17 +68,33 @@
+
+ namespace {
+
+-void PipStartPipCallback(uint32_t controller_id,
+-                         uint8_t request_id,
+-                         uint64_t surface_id) {
+-  base::WeakPtr<OhosPipWindow> pip_window =
+-      OhosPipWindowManager::GetInstance().GetPipWindowById(controller_id);
+-  if (!pip_window) {
+-    LOG(ERROR) << "There is no corresponding instance,controller_id:"
+-               << controller_id;
+-    return;
+-  }
+-  pip_window->CreateAndRegisterNativeWindow(surface_id);
++// The platform requests a surface on the ArkUI thread while the Chromium
++// widget is being initialized on the browser UI thread. Exchange only the
++// surface ID. No cross-thread access to the widget or to WebContents.
++struct PendingSurface {
++  std::promise<uint64_t> ready;
++  std::atomic<bool> completed{false};
++  uint32_t id = 0;
++  void Finish(uint64_t surface) {
++    if (!completed.exchange(true))
++      ready.set_value(surface);
++  }
++};
++
++struct SurfaceRegistry {
++  base::Lock lock;
++  std::map<uint32_t, std::shared_ptr<PendingSurface>> pending;
++};
++SurfaceRegistry& Surfaces() {
++  static base::NoDestructor<SurfaceRegistry> registry;
++  return *registry;
++}
++
++void PipStartPipCallback(uint32_t id, uint8_t, uint64_t surface) {
++  base::AutoLock lock(Surfaces().lock);
++  auto it = Surfaces().pending.find(id);
++  if (it != Surfaces().pending.end())
++    it->second->Finish(surface);
+ }
+
+ void PipLifecycleCallback(uint32_t controller_id,
+@@ -79,7 +102,7 @@
+                           int32_t err_code) {
+   base::WeakPtr<OhosPipWindow> pip_window =
+       OhosPipWindowManager::GetInstance().GetPipWindowById(controller_id);
+-  if (!pip_window) {
++  if (!pip_window.MaybeValid()) {
+     LOG(ERROR) << "There is no corresponding instance,controller_id:"
+                << controller_id;
+     return;
+@@ -95,7 +118,7 @@
+                              PictureInPicture_PipControlStatus status) {
+   base::WeakPtr<OhosPipWindow> pip_window =
+       OhosPipWindowManager::GetInstance().GetPipWindowById(controller_id);
+-  if (!pip_window) {
++  if (!pip_window.MaybeValid()) {
+     LOG(ERROR) << "There is no corresponding instance,controller_id:"
+                << controller_id;
+     return;
+@@ -112,7 +135,7 @@
+                        double scale) {
+   base::WeakPtr<OhosPipWindow> pip_window =
+       OhosPipWindowManager::GetInstance().GetPipWindowById(controller_id);
+-  if (!pip_window) {
++  if (!pip_window.MaybeValid()) {
+     LOG(ERROR) << "There is no corresponding instance,controller_id:"
+                << controller_id;
+     return;
+@@ -130,23 +153,116 @@
+   state_ = PlatformWindowState::kNormal;
+ }
+
++namespace {
++void ReleasePip(uint32_t id, bool stop) {
++  auto& api = PipWindowAdapter::GetInstance();
++  OhosPipWindowManager::GetInstance().RemovePipWindow(id);
++  api.UnregisterAllStartPipCallbacks(id);
++  api.UnregisterAllLifecycleListeners(id);
++  api.UnregisterAllControlEventListeners(id);
++  api.UnregisterAllResizeListeners(id);
++  if (stop)
++    api.StopPip(id);
++  api.DeletePip(id);
++}
++
++// Executed on the ArkUI thread. A timeout must also release controllers
++// created after the originating Chromium window has gone away.
++void StartNativePip(std::shared_ptr<PendingSurface> pending,
++                    base::WeakPtr<OhosPipWindow> window, int parent,
++                    gfx::Rect bounds, bool playing) {
++  if (pending->completed.load())
++    return;
++  auto& api = PipWindowAdapter::GetInstance();
++  // MainThreadTaskRunner uses uv_queue_work. Its completion callback is
++  // outside a JS call, but looking up the parent invokes ArkTS via AKI.
++  napi_env env = api.GetNApiEnv();
++  napi_handle_scope scope = nullptr;
++  if (!env || napi_open_handle_scope(env, &scope) != napi_ok) {
++    LOG(ERROR) << "PiP: missing ArkUI environment";
++    pending->Finish(0);
++    return;
++  }
++  base::ScopedClosureRunner close_scope(base::BindOnce(
++      [](napi_env e, napi_handle_scope s) { napi_close_handle_scope(e, s); },
++      env, scope));
++  const auto main = api.GetOriginWindowId(parent);
++  PictureInPicture_PipConfig config = nullptr;
++  if (!main || main == UINT32_MAX || api.CreatePipConfig(&config) || !config) {
++    LOG(ERROR) << "PiP: main window or configuration unavailable";
++    pending->Finish(0);
++    return;
++  }
++  PictureInPicture_PipControlGroup group =
++      PictureInPicture_PipControlGroup::VIDEO_PLAY_VIDEO_PREVIOUS_NEXT;
++  int result = api.SetPipMainWindowId(config, main);
++  if (!result)
++    result = api.SetPipTemplateType(config, PictureInPicture_PipTemplateType::VIDEO_PLAY);
++  if (!result)
++    result = api.SetPipRect(config, bounds.width(), bounds.height());
++  if (!result)
++    result = api.SetPipControlGroup(config, &group, 1);
++  if (!result)
++    result = api.SetPipNapiEnv(config, env);
++  uint32_t id = 0;
++  if (!result)
++    result = api.CreatePip(config, &id);
++  api.DestroyPipConfig(&config);
++  if (result) {
++    LOG(ERROR) << "PiP: create failed " << result;
++    pending->Finish(0);
++    return;
++  }
++  pending->id = id;
++  {
++    base::AutoLock lock(Surfaces().lock);
++    Surfaces().pending[id] = pending;
++  }
++  OhosPipWindowManager::GetInstance().AddPipWindow(id, std::move(window));
++  result = api.RegisterStartPipCallback(id, PipStartPipCallback);
++  if (!result)
++    result = api.RegisterLifecycleListener(id, PipLifecycleCallback);
++  if (!result)
++    result = api.RegisterControlEventListener(id, PipControlEventCallback);
++  if (!result)
++    result = api.RegisterResizeListener(id, PipResizeCallback);
++  if (!result && !pending->completed.load()) {
++    api.UpdatePipControlStatus(id, PictureInPicture_PipControlType::VIDEO_PLAY_PAUSE,
++        playing ? PictureInPicture_PipControlStatus::PLAY : PictureInPicture_PipControlStatus::PAUSE);
++    api.SetPipInitialSurfaceRect(id, bounds.x(), bounds.y(), bounds.width(), bounds.height());
++    result = api.StartPip(id);
++  }
++  if (result) {
++    LOG(ERROR) << "PiP: start failed " << result;
++    pending->Finish(0);
++  }
++}
++}  // namespace
++
+ OhosPipWindow::~OhosPipWindow() {
+-  PipWindowAdapter::GetInstance().UnregisterAllStartPipCallbacks(
+-      controller_id_);
+-  PipWindowAdapter::GetInstance().UnregisterAllLifecycleListeners(
+-      controller_id_);
+-  PipWindowAdapter::GetInstance().UnregisterAllControlEventListeners(
+-      controller_id_);
+-  PipWindowAdapter::GetInstance().UnregisterAllResizeListeners(controller_id_);
+-  PipWindowAdapter::GetInstance().DeletePip(controller_id_);
+-  OhosPipWindowManager::GetInstance().RemovePipWindow(controller_id_);
++  weak_ohos_pip_window_factory_.InvalidateWeakPtrs();
++  if (created_) {
++    auto& windows = WindowAdapter::GetInstance();
++    auto* native_window =
++        static_cast<OHNativeWindow*>(windows.GetWindow(GetWindowUniqueId()));
++    windows.RemoveWindow(GetWindowUniqueId());
++    if (native_window)
++      OH_NativeWindow_DestroyNativeWindow(native_window);
++    const bool stop = !stopping_ && pip_state_ != PictureInPicture_PipState::STOPPED;
++    ohos::adapter::taskRunner::MainThreadTaskRunner::GetInstance().PostTask(
++        [id = controller_id_, stop] { ReleasePip(id, stop); });
++  }
+ }
+
+ void OhosPipWindow::OnPipLifecycleCallback(PictureInPicture_PipState state,
+                                            int32_t err_code) {
+   SetPipState(state);
+   switch (state) {
+-    case PictureInPicture_PipState::ABOUT_TO_STOP:
++    case PictureInPicture_PipState::ABOUT_TO_RESTORE:
++      if (pip_controller_)
++        pip_controller_->FocusInitiator();
++      break;
++    case PictureInPicture_PipState::STOPPED:
+       OnPipControlClose();
+       break;
+     case PictureInPicture_PipState::ERROR:
+@@ -162,23 +278,22 @@
+ void OhosPipWindow::OnPipResizeCallback(uint32_t width,
+                                         uint32_t height,
+                                         double scale) {
+-  if (scale_ == scale) {
+-    return;
+-  }
+-
+-  scale_ = scale;
++  if (!width || !height || !(scale > 0))
++    return;
++  const gfx::Size size(base::saturated_cast<int>(width * scale),
++                       base::saturated_cast<int>(height * scale));
++  if (size.IsEmpty() || size == bounds_in_pixels_.size())
++    return;
+   previous_bounds_in_pixels_ = bounds_in_pixels_;
+-  bounds_in_pixels_ =
+-      gfx::Rect{previous_bounds_in_pixels_.x(), previous_bounds_in_pixels_.y(),
+-                base::saturated_cast<int>(width * scale),
+-                base::saturated_cast<int>(height * scale)};
+-
++  bounds_in_pixels_.set_size(size);
+   Applied(previous_bounds_in_pixels_, bounds_in_pixels_);
+ }
+
+ void OhosPipWindow::OnPipControlEventCallback(
+     PictureInPicture_PipControlType control_type,
+     PictureInPicture_PipControlStatus status) {
++  if (stopping_ || !pip_controller_)
++    return;
+   switch (control_type) {
+     case PictureInPicture_PipControlType::VIDEO_PLAY_PAUSE:
+       if (status == PictureInPicture_PipControlStatus::PLAY) {
+@@ -198,130 +313,6 @@
+   }
+ }
+
+-PictureInPicture_PipConfig OhosPipWindow::ConfigurePipWindow() {
+-  PictureInPicture_PipConfig pip_config = nullptr;
+-  int32_t main_window_id =
+-      PipWindowAdapter::GetInstance().GetOriginWindowId(parent_widget_);
+-  uint32_t control_size = 1;
+-  PictureInPicture_PipControlGroup control_group[control_size];
+-  control_group[0] =
+-      PictureInPicture_PipControlGroup::VIDEO_PLAY_VIDEO_PREVIOUS_NEXT;
+-
+-  int32_t result = PipWindowAdapter::GetInstance().CreatePipConfig(&pip_config);
+-  if (result != 0) {
+-    LOG(ERROR) << "CreatePipConfig failed, result: " << result;
+-  }
+-  result = PipWindowAdapter::GetInstance().SetPipMainWindowId(pip_config,
+-                                                              main_window_id);
+-  if (result != 0) {
+-    LOG(ERROR) << "SetPipMainWindowId failed, result: " << result;
+-  }
+-  result = PipWindowAdapter::GetInstance().SetPipTemplateType(
+-      pip_config, PictureInPicture_PipTemplateType::VIDEO_PLAY);
+-  if (result != 0) {
+-    LOG(ERROR) << "SetPipTemplateType failed, result: " << result;
+-  }
+-  result = PipWindowAdapter::GetInstance().SetPipRect(
+-      pip_config, bounds_in_pixels_.width(), bounds_in_pixels_.height());
+-  if (result != 0) {
+-    LOG(ERROR) << "SetPipRect failed, result: " << result;
+-  }
+-  result = PipWindowAdapter::GetInstance().SetPipControlGroup(
+-      pip_config, control_group, control_size);
+-  if (result != 0) {
+-    LOG(ERROR) << "SetPipControlGroup failed, result: " << result;
+-  }
+-  result = PipWindowAdapter::GetInstance().SetPipNapiEnv(
+-      pip_config, PipWindowAdapter::GetInstance().GetNApiEnv());
+-  if (result != 0) {
+-    LOG(ERROR) << "SetPipNapiEnv failed, result: " << result;
+-  }
+-  return pip_config;
+-}
+-
+-void OhosPipWindow::RegisterCallbacks() {
+-  int32_t result = PipWindowAdapter::GetInstance().RegisterStartPipCallback(
+-      controller_id_, PipStartPipCallback);
+-  if (result != 0) {
+-    LOG(ERROR) << "RegisterStartPipCallback failed, result: " << result;
+-  }
+-
+-  result = PipWindowAdapter::GetInstance().RegisterLifecycleListener(
+-      controller_id_, PipLifecycleCallback);
+-  if (result != 0) {
+-    LOG(ERROR) << "RegisterLifecycleListener failed, result: " << result;
+-  }
+-
+-  result = PipWindowAdapter::GetInstance().RegisterControlEventListener(
+-      controller_id_, PipControlEventCallback);
+-  if (result != 0) {
+-    LOG(ERROR) << "RegisterControlEventListener failed, result: " << result;
+-  }
+-
+-  result = PipWindowAdapter::GetInstance().RegisterResizeListener(
+-      controller_id_, PipResizeCallback);
+-  if (result != 0) {
+-    LOG(ERROR) << "RegisterResizeListener failed, result: " << result;
+-  }
+-}
+-
+-void OhosPipWindow::CreateAndRegisterNativeWindow(uint64_t surface_id) {
+-  RAW_PTR_EXCLUSION OHNativeWindow* native_window;
+-  int32_t result = OH_NativeWindow_CreateNativeWindowFromSurfaceId(
+-      surface_id, &native_window);
+-  if (result != 0) {
+-    LOG(ERROR)
+-        << "OH_NativeWindow_CreateNativeWindowFromSurfaceId failed, result: "
+-        << result;
+-    return;
+-  }
+-
+-  std::string window_id = GetWindowUniqueId();
+-  WindowAdapter::GetInstance().AddWindow(window_id, native_window);
+-  NotifyPipWindowCreated();
+-}
+-
+-void OhosPipWindow::CreatePipWindow() {
+-  PictureInPicture_PipConfig pip_config = ConfigurePipWindow();
+-  if (pip_config == nullptr) {
+-    LOG(ERROR) << "CreatePip failed, pip_config is nullptr";
+-    return;
+-  }
+-  int32_t result =
+-      PipWindowAdapter::GetInstance().CreatePip(pip_config, &controller_id_);
+-  PipWindowAdapter::GetInstance().DestroyPipConfig(&pip_config);
+-  if (result != 0) {
+-    LOG(ERROR) << "CreatePip failed, result: " << result;
+-    return;
+-  }
+-  LOG(INFO) << "CreatePip success, controller_id: " << controller_id_;
+-  OhosPipWindowManager::GetInstance().AddPipWindow(controller_id_,
+-                                                   GetWeakPtr());
+-
+-  result = PipWindowAdapter::GetInstance().UpdatePipControlStatus(
+-      controller_id_, PictureInPicture_PipControlType::VIDEO_PLAY_PAUSE,
+-      pip_controller_->IsPlayerActive()
+-          ? PictureInPicture_PipControlStatus::PLAY
+-          : PictureInPicture_PipControlStatus::PAUSE);
+-  if (result != 0) {
+-    LOG(ERROR) << "UpdatePipControlStatus failed, result:" << result;
+-  }
+-
+-  result = PipWindowAdapter::GetInstance().SetPipInitialSurfaceRect(
+-      controller_id_, bounds_in_pixels_.x(), bounds_in_pixels_.y(),
+-      bounds_in_pixels_.width(), bounds_in_pixels_.height());
+-  if (result != 0) {
+-    LOG(ERROR) << "SetPipInitialSurfaceRect failed, result: " << result;
+-  }
+-
+-  RegisterCallbacks();
+-  result = PipWindowAdapter::GetInstance().StartPip(controller_id_);
+-  if (result != 0) {
+-    LOG(ERROR) << "StartPip failed, result: " << result;
+-  }
+-  RegisterControlCallbacks();
+-}
+-
+ void OhosPipWindow::RegisterControlCallbacks() {
+   if (!pip_controller_) {
+     LOG(ERROR) << "Register control callbacks failed, controller_id: "
+@@ -363,26 +354,17 @@
+ }
+
+ void OhosPipWindow::Close() {
+-  LOG(INFO) << "OhosPipWindow::" << __func__
+-            << " controller_id: " << controller_id_;
+-  if (!StopPipController()) {
+-    LOG(ERROR) << "PipController is not stopped and cannot be deleted.";
+-    return;
+-  }
+-
+-  int32_t result = PipWindowAdapter::GetInstance().DeletePip(controller_id_);
+-  if (result != 0) {
+-    LOG(ERROR) << "DeletePip failed, result: " << result;
+-    return;
+-  }
+-  CloseInternal();
++  StopPipController();
++  OhosWindow::Close();
+ }
+
+ bool OhosPipWindow::IsVisible() const {
+-  return is_visible_ && PictureInPicture_PipState::STARTED == pip_state_;
++  return is_visible_ && created_ && !stopping_;
+ }
+
+ void OhosPipWindow::SetBoundsInPixels(const gfx::Rect& bounds) {
++  if (!created_ || stopping_ || bounds.IsEmpty())
++    return;
+   int32_t result = PipWindowAdapter::GetInstance().UpdatePipContentSize(
+       controller_id_, bounds.width(), bounds.height());
+   if (result != 0) {
+@@ -399,22 +381,43 @@
+   }
+ }
+
+-void OhosPipWindow::NotifyPipWindowCreated() {
+-  pip_window_created_promise_.set_value(true);
+-}
+-
+ bool OhosPipWindow::OnCreateWindow(WindowInitParameter param) {
+-  auto create_task = std::bind(&OhosPipWindow::CreatePipWindow, this);
+-  ohos::adapter::taskRunner::MainThreadTaskRunner::GetInstance().PostTask(
+-      create_task);
+-
+-  std::future<bool> window_created_future =
+-      pip_window_created_promise_.get_future();
+-  if (window_created_future.wait_for(kWindowCreationTimeout) ==
+-      std::future_status::timeout) {
+-    LOG(ERROR) << "create pip window timeout, window id: " << param.window_id;
++  auto pending = std::make_shared<PendingSurface>();
++  auto ready = pending->ready.get_future();
++  auto& runner = ohos::adapter::taskRunner::MainThreadTaskRunner::GetInstance();
++  runner.PostTask([pending, weak = GetWeakPtr(), parent = parent_widget_,
++                   bounds = bounds_in_pixels_, playing = pip_controller_->IsPlayerActive()] {
++    StartNativePip(pending, weak, parent, bounds, playing);
++  });
++  if (ready.wait_for(kWindowCreationTimeout) != std::future_status::ready)
++    pending->Finish(0);
++  const uint64_t surface = ready.get();
++  OHNativeWindow* native_window = nullptr;
++  created_ = surface && !OH_NativeWindow_CreateNativeWindowFromSurfaceId(
++      surface, &native_window) && native_window;
++  runner.PostTask([pending, success = created_] {
++    // The two tasks run on the same ArkUI thread. If this task runs
++    // first after a timeout, StartNativePip sees completed and returns.
++    {
++      base::AutoLock lock(Surfaces().lock);
++      auto it = Surfaces().pending.find(pending->id);
++      if (it == Surfaces().pending.end() || it->second != pending)
++        return;
++      Surfaces().pending.erase(it);
++    }
++    if (!success)
++      ReleasePip(pending->id, true);
++  });
++  if (!created_) {
++    LOG(ERROR) << "PiP: no native surface";
++    base::TaskRunnerOHOS::GetUIThreadTaskRunner()->PostTask(
++        FROM_HERE, base::BindOnce(&OhosPipWindow::OnPipControlClose, GetWeakPtr()));
+     return false;
+   }
++  controller_id_ = pending->id;
++  WindowAdapter::GetInstance().AddWindow(GetWindowUniqueId(), native_window);
++  RegisterControlCallbacks();
++  LOG(INFO) << "PiP: native video surface ready";
+   return true;
+ }
+
+@@ -430,29 +433,29 @@
+ }
+
+ bool OhosPipWindow::StopPipController() {
+-  if (pip_state_ == PictureInPicture_PipState::STOPPED) {
++  if (!created_ || stopping_ || pip_state_ == PictureInPicture_PipState::STOPPED) {
+     return true;
+   }
++  stopping_ = true;
+   int32_t result = PipWindowAdapter::GetInstance().StopPip(controller_id_);
+   if (result != 0) {
++    stopping_ = false;
+     LOG(ERROR) << "StopPip failed, result: " << result;
+     return false;
+   }
+   return true;
+ }
+
+-void OhosPipWindow::CloseInternal() {
+-  std::string window_id = GetWindowUniqueId();
+-  WindowAdapter::GetInstance().RemoveWindow(window_id);
+-}
+-
+ void OhosPipWindow::SetPipState(PictureInPicture_PipState pip_state) {
+   this->pip_state_ = pip_state;
+ }
+
+ void OhosPipWindow::OnPipControlClose() {
+   if (pip_controller_) {
+-    pip_controller_->OnWindowDestroyed(false);
++    auto* controller = pip_controller_.get();
++    pip_controller_ = nullptr;
++    controller->SetUpdateControllCallbacks(0, {});
++    controller->OnWindowDestroyed(false);
+   }
+ }
+
+--- a/ui/ozone/platform/ohos/host/ohos_pip_window.h
++++ b/ui/ozone/platform/ohos/host/ohos_pip_window.h
+@@ -65,6 +65,4 @@
+   WindowInitParameter BuildWindowInitParameter() override;
+
+-  void CreatePipWindow();
+-  void CreateAndRegisterNativeWindow(uint64_t surface_id);
+   void SetPipState(PictureInPicture_PipState pip_state);
+
+@@ -76,27 +74,17 @@
+
+   void OnPipControlClose();
+-  void NotifyPipWindowCreated();
+   base::WeakPtr<OhosPipWindow> GetWeakPtr();
+   display::Display GetCurrentDisplay() override;
+
+  private:
+-  PictureInPicture_PipConfig ConfigurePipWindow();
+-  void RegisterCallbacks();
+   bool StopPipController();
+-  void CloseInternal();
+
+   void RegisterControlCallbacks();
+
+-  std::promise<bool> pip_window_created_promise_;
+-
+-  uint32_t controller_id_;
+-
+-  double scale_;
+-
+-  gfx::AcceleratedWidget parent_widget_;
+-
+-  uint64_t surface_id_;
+-
+-  PictureInPicture_PipState pip_state_;
++  uint32_t controller_id_ = 0;
++  bool created_ = false;
++  bool stopping_ = false;
++  gfx::AcceleratedWidget parent_widget_ = gfx::kNullAcceleratedWidget;
++  PictureInPicture_PipState pip_state_ = PictureInPicture_PipState::ABOUT_TO_START;
+
+   raw_ptr<content::VideoPictureInPictureWindowController> pip_controller_;
