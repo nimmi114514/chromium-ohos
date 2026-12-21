@@ -9548,10 +9548,10 @@ index 0000000000..05f646043e
 +#endif  // CHROME_BROWSER_UI_BROWSER_LIST_OBSERVER_OHOS_H_
 diff --git a/chrome/browser/ui/ohos/execute_command_singleton.cc b/chrome/browser/ui/ohos/execute_command_singleton.cc
 new file mode 100644
-index 0000000000..200a12c203
+index 0000000000..de1760fbd4
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,221 @@
 +// Copyright (c) 2024 Huawei Device Co., Ltd. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -9571,8 +9571,10 @@ index 0000000000..200a12c203
 +#include "chrome/browser/ui/browser_command_controller.h"
 +#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "base/strings/string_number_conversions.h"
 +#include "ui/base/base_window.h"
 +#include "chrome/browser/ui/browser_tabstrip.h"
++#include "chrome/browser/ui/navigator/browser_navigator.h"
 +#include "chrome/browser/ui/ohos/browser_exit_monitor_ohos.h"
 +#include "chrome/browser/ui/startup/startup_browser_creator.h"
 +#include "content/public/browser/browser_thread.h"
@@ -9673,6 +9675,46 @@ index 0000000000..200a12c203
 +      }
 +
 +      switch (param.type) {
++        case CommandType::kOpenURL: {
++          // The phone overlay handles its own kOpenURL commands above.
++          // Route a desktop continuation to the receiving ability's window.
++          unsigned int widget = 0;
++          const GURL url(param.url);
++          if (!base::StringToUint(param.user_data, &widget) || !widget ||
++              !url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
++              url.has_username() || url.has_password()) {
++            break;
++          }
++          BrowserWindowInterface* target = nullptr;
++          GlobalBrowserCollection::GetInstance()->ForEach(
++              [&](BrowserWindowInterface* item) {
++                auto* window = item->GetWindow();
++                auto* native = window ? window->GetNativeWindow() : nullptr;
++                auto* host = native ? native->GetHost() : nullptr;
++                if (host && host->GetAcceleratedWidget() == widget) {
++                  target = item;
++                  return false;
++                }
++                return true;
++              });
++          if (!target) {
++            break;
++          }
++          Profile* profile = target->GetProfile()->GetOriginalProfile();
++          if (!profile->IsRegularProfile()) {
++            break;
++          }
++          NavigateParams params(profile, url, ui::PAGE_TRANSITION_LINK);
++          if (target->GetProfile() == profile &&
++              target->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++            params.browser = target;
++          }
++          params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
++          params.window_action = NavigateParams::WindowAction::kShowWindow;
++          Navigate(&params);
++          result->ret_code = 0;
++          break;
++        }
 +        case CommandType::kNewWindow:
 +          result->ret_code = 0;
 +          executor->CreateNewWindow(param.url, param.is_webapp, browser);
@@ -12327,7 +12369,7 @@ index 6bff662b1f..8657647e73 100644
    raw_ptr<BrowserView, AcrossTasksDanglingUntriaged> browser_view_ = nullptr;
  
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index 1d0f0e8863..a03c9b17e4 100644
+index 1d0f0e8863..244ae0cc9c 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
 @@ -12,6 +12,7 @@
@@ -12338,18 +12380,20 @@ index 1d0f0e8863..a03c9b17e4 100644
  #include "base/auto_reset.h"
  #include "base/byte_size.h"
  #include "base/check.h"
-@@ -370,6 +371,10 @@
+@@ -370,6 +371,12 @@
  #include "ui/views/window/dialog_delegate.h"
  #include "ui/views/window/hit_test_utils.h"
  
 +#if BUILDFLAG(IS_OHOS)
 +#include "chrome/browser/ui/views/frame/browser_frame_view_ohos.h"
++#include "content/public/browser/navigation_entry.h"
++#include "ohos/adapter/window/app_window_adapter.h"
 +#endif
 +
  #if BUILDFLAG(IS_CHROMEOS)
  #include "ash/constants/ash_switches.h"
  #include "ash/public/cpp/accelerators.h"
-@@ -1003,10 +1008,16 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+@@ -1003,10 +1010,16 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
      vertical_tab_strip_region_view_ =
          AddChildView(std::move(vertical_tab_strip_container));
  
@@ -12367,7 +12411,7 @@ index 1d0f0e8863..a03c9b17e4 100644
              CustomFloatingCorner::FrameTheme(), kColorVerticalTabStripShadow,
              /*is_vertical_window_edge=*/true));
      vertical_tab_strip_top_corner_->SetProperty(
-@@ -1015,7 +1026,7 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+@@ -1015,7 +1028,7 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
      vertical_tab_strip_bottom_corner_ =
          AddChildView(std::make_unique<CustomFloatingCorner>(
              *this, CornerOrientation::kBottomLeading,
@@ -12376,7 +12420,70 @@ index 1d0f0e8863..a03c9b17e4 100644
              CustomFloatingCorner::FrameTheme(), kColorVerticalTabStripShadow,
              /*is_vertical_window_edge=*/true));
      vertical_tab_strip_bottom_corner_->SetProperty(
-@@ -4912,6 +4923,19 @@ void BrowserView::Layout(PassKey) {
+@@ -1893,7 +1906,42 @@ std::vector<StatusBubble*> BrowserView::GetStatusBubbles() {
+   return status_bubbles;
+ }
+ 
++#if BUILDFLAG(IS_OHOS)
++namespace {
++// Only a committed document in this window can be offered to another device.
++// In particular, never publish the omnibox edit buffer or a pending URL.
++void UpdateContinuationUrl(BrowserView* view) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    return;
++  }
++  auto* window = view->GetNativeWindow();
++  auto* host = window ? window->GetHost() : nullptr;
++  if (!host || !host->GetAcceleratedWidget()) {
++    return;
++  }
++  std::string url;
++  if (view->GetIsNormalType() && view->GetProfile()->IsRegularProfile()) {
++    auto* contents = view->GetActiveWebContents();
++    auto* entry = contents ? contents->GetController().GetLastCommittedEntry()
++                           : nullptr;
++    if (entry && entry->GetPageType() == content::PAGE_TYPE_NORMAL &&
++        !entry->GetHasPostData() && entry->GetURL().SchemeIsHTTPOrHTTPS() &&
++        !entry->GetURL().has_username() && !entry->GetURL().has_password() &&
++        entry->GetURL() == contents->GetVisibleURL() &&
++        entry->GetURL().spec().size() <= 8192) {
++      url = entry->GetURL().spec();
++    }
++  }
++  ohos::adapter::window::AppWindowAdapter::GetInstance().SetContinuationUrl(
++      host->GetAcceleratedWidget(), url);
++}
++}  // namespace
++#endif
++
+ void BrowserView::UpdateTitleBar() {
++#if BUILDFLAG(IS_OHOS)
++  UpdateContinuationUrl(this);
++#endif
+   browser_widget_->UpdateWindowTitle();
+   if (web_app_window_title_) {
+     CHECK(GetIsWebAppType(), base::NotFatalUntil::M162);
+@@ -2396,6 +2444,9 @@ void BrowserView::UpdateToolbar(content::WebContents* contents) {
+   if (toolbar_) {
+     toolbar_->Update(contents);
+   }
++#if BUILDFLAG(IS_OHOS)
++  UpdateContinuationUrl(this);
++#endif
+   for (ContentsContainerView* contents_container :
+        multi_contents_view_->contents_container_views()) {
+     contents_container->mini_toolbar()->UpdateContents();
+@@ -4200,6 +4251,9 @@ void BrowserView::OnWidgetActivationChanged(views::Widget* widget,
+                                             bool active) {
+   if (browser_->GetWindow()) {
+     if (active) {
++#if BUILDFLAG(IS_OHOS)
++      UpdateContinuationUrl(this);
++#endif
+       if (restore_focus_on_activation_.has_value() &&
+           restore_focus_on_activation_.value()) {
+         restore_focus_on_activation_ = false;
+@@ -4912,6 +4966,19 @@ void BrowserView::Layout(PassKey) {
    toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
    GetFrameView()->UpdateMinimumSize();
  

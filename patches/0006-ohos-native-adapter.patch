@@ -28588,10 +28588,10 @@ index 0000000000..67a6b73e4b
 +}
 diff --git a/ohos/adapter/window/app_window_adapter.cc b/ohos/adapter/window/app_window_adapter.cc
 new file mode 100644
-index 0000000000..6488690d56
+index 0000000000..7bed098c9f
 --- /dev/null
 +++ b/ohos/adapter/window/app_window_adapter.cc
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,347 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -28737,6 +28737,12 @@ index 0000000000..6488690d56
 +  auto jsFunc = ohos::adapter::GetJSFunction("AppWindow.SetTitle");
 +  if (jsFunc) {
 +    jsFunc->Invoke<void>(title, id);
++  }
++}
++
++void AppWindowAdapter::SetContinuationUrl(int32_t id, const std::string& url) {
++  if (auto* func = aki::JSBind::GetJSFunction("AppWindow.SetContinuationUrl")) {
++    func->InvokeAsync<void>(id, url);
 +  }
 +}
 +
@@ -28935,10 +28941,10 @@ index 0000000000..6488690d56
 +}  // namespace ohos::adapter::window
 diff --git a/ohos/adapter/window/app_window_adapter.h b/ohos/adapter/window/app_window_adapter.h
 new file mode 100644
-index 0000000000..32e07fe8a3
+index 0000000000..83948f20b9
 --- /dev/null
 +++ b/ohos/adapter/window/app_window_adapter.h
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,92 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -29004,6 +29010,7 @@ index 0000000000..32e07fe8a3
 +                       int32_t max_height,
 +                       int32_t id);
 +  void SetTitle(const std::string& title, int32_t id);
++  void SetContinuationUrl(int32_t id, const std::string& url);
 +  void SetCaptionHeight(int32_t id, int32_t height_px);
 +  void SetStatusBarColor(int32_t id, int32_t rgb, bool light_icons);
 +  bool Relaunch();

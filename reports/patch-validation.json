@@ -33,7 +33,7 @@
     {
       "name": "0006-ohos-native-adapter.patch",
       "files": 413,
-      "sha256": "3b00a4c53cc077fb61457f0374d5e8ef41b3df94557ae91f909edf6ba91245a3"
+      "sha256": "0562effd156953bc4c1591ee0353145ed7db4a775ca319f19719acce22f8b72d"
     },
     {
       "name": "0007-ohos-ui-and-ozone.patch",
@@ -48,7 +48,7 @@
     {
       "name": "0009-ohos-chrome-platform.patch",
       "files": 464,
-      "sha256": "ae5f49abf4aa263e21b72b7908c27bd76b46a449c7000c4d54b48bba9e914a14"
+      "sha256": "9de36437864dd0433a6e4bd5c8f6f1cfa6bf04d9af11b0e199a02f1d0d29ff85"
     },
     {
       "name": "0010-ohos-shared-components.patch",
