@@ -31406,10 +31406,10 @@ index 0000000000..6f47eec5bd
 \ No newline at end of file
 diff --git a/ohos/adapter/xcomponent/event/node_handle_input_event_common.h b/ohos/adapter/xcomponent/event/node_handle_input_event_common.h
 new file mode 100644
-index 0000000000..274a3b6197
+index 0000000000..5cecf6b5e5
 --- /dev/null
 +++ b/ohos/adapter/xcomponent/event/node_handle_input_event_common.h
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,83 @@
 +// Copyright (c) 2025 Huawei Device Co., Ltd. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -31449,6 +31449,8 @@ index 0000000000..274a3b6197
 +  float display_y = 0.0f;
 +  int32_t id = 0;
 +  float force = 0.0f;
++  float radius_x = 0.0f;
++  float radius_y = 0.0f;
 +  int32_t touch_action = 0;
 +  int32_t tool_type = 0;
 +  int64_t timestamp;

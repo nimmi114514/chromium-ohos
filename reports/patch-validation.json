@@ -1,6 +1,6 @@
 {
   "revision": "566635fe3ce2912169a6ca76a00a7ee1d8e400e9",
-  "modified_files": 1139,
+  "modified_files": 1141,
   "added_files": 878,
   "deleted_files": 0,
   "replay_matches_worktree": true,
@@ -33,12 +33,12 @@
     {
       "name": "0006-ohos-native-adapter.patch",
       "files": 413,
-      "sha256": "fbcbfbad8d20d772f91f79d267b44a490c3fbc43a30fbdf6b5bc07046c51ee80"
+      "sha256": "95b606ed46adf4556fc84efb7b4eee97bb77c5f8c9eef601cded9f6cdb99763e"
     },
     {
       "name": "0007-ohos-ui-and-ozone.patch",
-      "files": 226,
-      "sha256": "ca1e45ca3da1b7112eb281bfd0cc249b49b96154e6c6806104f2f291e8e1fb15"
+      "files": 228,
+      "sha256": "72cf28157129e1352e226b4e0a5dc90ba6bfa656776866b34afae10b69be6bc6"
     },
     {
       "name": "0008-ohos-third-party-platforms.patch",

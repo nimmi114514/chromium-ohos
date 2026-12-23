@@ -7017,6 +7017,33 @@ index bb71013006..2a436383d3 100644
      set_swipe_enabled(true);
      set_two_finger_tap_enabled(true);
      set_fling_touchpad_tap_suppression_enabled(true);
+diff --git a/ui/events/gesture_detection/gesture_detector.cc b/ui/events/gesture_detection/gesture_detector.cc
+index dd6a293e61..d7b53adc1e 100644
+--- a/ui/events/gesture_detection/gesture_detector.cc
++++ b/ui/events/gesture_detection/gesture_detector.cc
+@@ -654,10 +654,18 @@ bool GestureDetector::IsWithinSlopForTap(const MotionEvent& ev) const {
+     float dx = source_pointer_down_event->GetX(source_index) - ev.GetX(i);
+     float dy = source_pointer_down_event->GetY(source_index) - ev.GetY(i);
+ 
+-    float expand_slop_factor =
+-        source_pointer_down_event->HasNativeTouchMajor(source_index)
+-            ? 1.f
+-            : kExpandSlopFactorForZeroTouchMajor;
++    bool expand_slop =
++        !source_pointer_down_event->HasNativeTouchMajor(source_index);
++#if BUILDFLAG(IS_OHOS)
++    // OHOS can omit contact dimensions even on accurate touchscreens.
++    // Keep the normal finger threshold without inventing a contact radius.
++    if (source_pointer_down_event->GetToolType(source_index) ==
++        MotionEvent::ToolType::FINGER) {
++      expand_slop = false;
++    }
++#endif
++    const float expand_slop_factor =
++        expand_slop ? kExpandSlopFactorForZeroTouchMajor : 1.f;
+ 
+     bool is_stylus_slop_effective =
+         ev.GetToolType(i) == MotionEvent::ToolType::STYLUS;
 diff --git a/ui/events/gesture_detection/gesture_event_data.cc b/ui/events/gesture_detection/gesture_event_data.cc
 index 7673bfbb20..99410fe136 100644
 --- a/ui/events/gesture_detection/gesture_event_data.cc
@@ -7183,6 +7210,53 @@ index f27fa309e6..8f27b0945a 100644
    }
  
    GestureEventData CreateTapGesture(EventType type,
+diff --git a/ui/events/gesture_detection/gesture_provider_unittest.cc b/ui/events/gesture_detection/gesture_provider_unittest.cc
+index 7bbb69dbd8..43ec6a6dfa 100644
+--- a/ui/events/gesture_detection/gesture_provider_unittest.cc
++++ b/ui/events/gesture_detection/gesture_provider_unittest.cc
+@@ -1335,6 +1335,42 @@ TEST_F(GestureProviderTest, ScrollBeginValues) {
+             scroll_begin_gesture->details.primary_unique_touch_event_id());
+ }
+ 
++#if BUILDFLAG(IS_OHOS)
++TEST_F(GestureProviderTest, FingerWithoutContactSizeUsesNormalSlop) {
++  const float slop = GetTapSlop();
++  base::TimeTicks time = base::TimeTicks::Now();
++  auto send = [&](MotionEvent::Action action, float y) {
++    auto event = ObtainMotionEvent(time += kOneMicrosecond, action, 0, y);
++    event.SetToolType(0, MotionEvent::ToolType::FINGER);
++    event.pointer(0).has_native_touch_major = false;
++    EXPECT_TRUE(gesture_provider_->OnTouchEvent(event));
++  };
++
++  send(MotionEvent::Action::DOWN, 0);
++  send(MotionEvent::Action::MOVE, slop / 2);
++  EXPECT_FALSE(HasReceivedGesture(EventType::kGestureScrollBegin));
++  send(MotionEvent::Action::MOVE, slop * 1.5f);
++  EXPECT_TRUE(HasReceivedGesture(EventType::kGestureScrollBegin));
++}
++
++TEST_F(GestureProviderTest, StylusWithoutContactSizeKeepsExpandedSlop) {
++  const float slop = GetTapSlop(MotionEvent::ToolType::STYLUS);
++  base::TimeTicks time = base::TimeTicks::Now();
++  auto send = [&](MotionEvent::Action action, float y) {
++    auto event = ObtainMotionEvent(time += kOneMicrosecond, action, 0, y);
++    event.SetToolType(0, MotionEvent::ToolType::STYLUS);
++    event.pointer(0).has_native_touch_major = false;
++    EXPECT_TRUE(gesture_provider_->OnTouchEvent(event));
++  };
++
++  send(MotionEvent::Action::DOWN, 0);
++  send(MotionEvent::Action::MOVE, slop * 1.5f);
++  EXPECT_FALSE(HasReceivedGesture(EventType::kGestureScrollBegin));
++  send(MotionEvent::Action::MOVE, slop * 2.5f);
++  EXPECT_TRUE(HasReceivedGesture(EventType::kGestureScrollBegin));
++}
++#endif  // BUILDFLAG(IS_OHOS)
++
+ // The following three tests verify that slop regions are checked for
+ // one and two finger scrolls. Three-finger tap doesn't exist, so,
+ // no slop region check is needed for three-finger scrolls.
 diff --git a/ui/events/gestures/blink/BUILD.gn b/ui/events/gestures/blink/BUILD.gn
 index 0c392bb569..31cdeaf206 100644
 --- a/ui/events/gestures/blink/BUILD.gn
@@ -12969,10 +13043,10 @@ index 0000000000..d87f9367be
 +#endif  // UI_OZONE_PLATFORM_OHOS_HOST_OHOS_EVENT_FILTER_H_
 diff --git a/ui/ozone/platform/ohos/host/ohos_event_source.cc b/ui/ozone/platform/ohos/host/ohos_event_source.cc
 new file mode 100644
-index 0000000000..a52ac30aa4
+index 0000000000..bc7526e3f3
 --- /dev/null
 +++ b/ui/ozone/platform/ohos/host/ohos_event_source.cc
-@@ -0,0 +1,988 @@
+@@ -0,0 +1,990 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -13232,6 +13306,8 @@ index 0000000000..a52ac30aa4
 +  EventPointerType pointer_type =
 +      ConvertOHToolTypeToEventPointerType(ohos_touch_point_tool_type);
 +
++  // Legacy XComponent size is a normalized area, not a pixel radius.
++  // Leave the axes unknown. OHOS finger gestures still use normal tap slop.
 +  PointerDetails pointer_details(pointer_type, ohos_touch_event.id, 0.0, 0.0,
 +                                 ohos_touch_event.force, 0.0, coordinate.tilt_x,
 +                                 coordinate.tilt_y);
@@ -14494,10 +14570,10 @@ index 0000000000..77067a15c3
 +#endif  // UI_OZONE_PLATFORM_OHOS_HOST_OHOS_EVENT_SOURCE_BASE_H_
 diff --git a/ui/ozone/platform/ohos/host/ohos_event_source_node_handle.cc b/ui/ozone/platform/ohos/host/ohos_event_source_node_handle.cc
 new file mode 100644
-index 0000000000..26de384466
+index 0000000000..4d4af539d8
 --- /dev/null
 +++ b/ui/ozone/platform/ohos/host/ohos_event_source_node_handle.cc
-@@ -0,0 +1,902 @@
+@@ -0,0 +1,920 @@
 +/*
 + * Copyright (c) 2023-2025 Huawei Device Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without
@@ -14532,6 +14608,8 @@ index 0000000000..26de384466
 +#include <ace/xcomponent/native_xcomponent_key_event.h>
 +#include <arkui/native_key_event.h>
 +#include <arkui/ui_input_event.h>
++
++#include <cmath>
 +
 +#include "base/functional/callback_forward.h"
 +#include "base/functional/callback_helpers.h"
@@ -14671,7 +14749,8 @@ index 0000000000..26de384466
 +                                touch_event_data.display_y);
 +  EventPointerType pointer_type = GetPointType(touch_event_data.tool_type);
 +  PointerDetails pointer_details(
-+      pointer_type, touch_event_data.id, 0.0, 0.0, touch_event_data.force, 0.0,
++      pointer_type, touch_event_data.id, touch_event_data.radius_x,
++      touch_event_data.radius_y, touch_event_data.force, 0.0,
 +      touch_event_data.tilt_x, touch_event_data.tilt_y);
 +  TouchEvent event(type, touch_location, EventTimeForNow(), pointer_details);
 +  if (type != EventType::kTouchMoved) {
@@ -14849,6 +14928,21 @@ index 0000000000..26de384466
 +  for (int index = 0; index < point_num; index++) {
 +    NodeHandleTouchEventData input_touch_event;
 +    InitInputTouchEvent(touch_event, input_touch_event, index);
++    // ArkUI reports a circular contact radius in pixels on OHOS. Some
++    // versions return the last contact for every index on multi-touch.
++    // Leave those axes unknown rather than copying one finger to another.
++    if (point_num == 1 &&
++        input_touch_event.tool_type == UI_INPUT_EVENT_TOOL_TYPE_FINGER) {
++      const float radius_x =
++          OH_ArkUI_PointerEvent_GetTouchAreaWidth(touch_event, index);
++      const float radius_y =
++          OH_ArkUI_PointerEvent_GetTouchAreaHeight(touch_event, index);
++      if (std::isfinite(radius_x) && std::isfinite(radius_y) && radius_x > 0 &&
++          radius_y > 0) {
++        input_touch_event.radius_x = radius_x;
++        input_touch_event.radius_y = radius_y;
++      }
++    }
 +    int32_t display_id = OH_ArkUI_UIInputEvent_GetTargetDisplayId(touch_event);
 +    auto task = base::BindOnce(
 +        [](const int32_t widget_id,
