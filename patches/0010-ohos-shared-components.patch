@@ -164354,6 +164354,457 @@ index e64989bf12..2ee15a5dc8 100644
    void CreateHostResolver(
        const std::optional<net::DnsConfigOverrides>& config_overrides,
        mojo::PendingReceiver<mojom::HostResolver> receiver) override {}
+diff --git a/services/preferences/tracked/pref_hash_filter.cc b/services/preferences/tracked/pref_hash_filter.cc
+index 32772a722f..fe1cf759cb 100644
+--- a/services/preferences/tracked/pref_hash_filter.cc
++++ b/services/preferences/tracked/pref_hash_filter.cc
+@@ -39,6 +39,11 @@
+ #include "services/preferences/tracked/tracked_atomic_preference.h"
+ #include "services/preferences/tracked/tracked_split_preference.h"
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "base/task/thread_pool.h"
++#include "base/task/thread_pool/thread_pool_instance.h"
++#endif
++
+ namespace {
+ 
+ std::vector<const char*>* GetDeprecatedPrefs() {
+@@ -101,10 +106,120 @@ const char* GetValueTypeString(base::Value::Type type) {
+   return "Unknown";
+ }
+ 
+-}  // namespace
+-
+ using PrefTrackingStrategy =
+     prefs::mojom::TrackedPreferenceMetadata::PrefTrackingStrategy;
++using ValidationDelegate = prefs::mojom::TrackedPreferenceValidationDelegate;
++using Metadata = prefs::mojom::TrackedPreferenceMetadata;
++
++std::unique_ptr<TrackedPreference> MakeTrackedPreference(
++    const Metadata& metadata,
++    size_t reporting_ids_count,
++    ValidationDelegate* delegate) {
++  switch (metadata.strategy) {
++    case PrefTrackingStrategy::ATOMIC:
++      return std::make_unique<TrackedAtomicPreference>(
++          metadata.name, metadata.reporting_id, reporting_ids_count,
++          metadata.enforcement_level, metadata.value_type, delegate);
++    case PrefTrackingStrategy::SPLIT:
++      return std::make_unique<TrackedSplitPreference>(
++          metadata.name, metadata.reporting_id, reporting_ids_count,
++          metadata.enforcement_level, metadata.value_type, delegate);
++  }
++  NOTREACHED();
++}
++}  // namespace
++
++#if BUILDFLAG(IS_OHOS)
++// HUKS calls can block for a substantial part of startup. Run the existing
++// report-only checks on the load snapshot. Collect delegate notifications in
++// order so only the owning sequence touches the Mojo remote or PrefService.
++struct PrefHashFilter::BackgroundValidation final : ValidationDelegate {
++  using Report = base::OnceCallback<void(ValidationDelegate&)>;
++
++  void OnAtomicPreferenceValidation(const std::string& path,
++                                    std::optional<base::Value> value,
++                                    ValueState state,
++                                    ValueState external,
++                                    bool personal) override {
++    reports.push_back(base::BindOnce(
++        [](std::string path, std::optional<base::Value> value, ValueState state,
++           ValueState external, bool personal, ValidationDelegate& delegate) {
++          delegate.OnAtomicPreferenceValidation(path, std::move(value), state,
++                                                external, personal);
++        },
++        path, std::move(value), state, external, personal));
++  }
++
++  void OnSplitPreferenceValidation(
++      const std::string& path,
++      const std::vector<std::string>& invalid,
++      const std::vector<std::string>& external_invalid,
++      ValueState state,
++      ValueState external,
++      bool personal) override {
++    reports.push_back(base::BindOnce(
++        [](std::string path, std::vector<std::string> invalid,
++           std::vector<std::string> external_invalid, ValueState state,
++           ValueState external, bool personal, ValidationDelegate& delegate) {
++          delegate.OnSplitPreferenceValidation(path, invalid, external_invalid,
++                                               state, external, personal);
++        },
++        path, invalid, external_invalid, state, external, personal));
++  }
++
++  static std::unique_ptr<BackgroundValidation> Run(
++      std::unique_ptr<BackgroundValidation> job,
++      scoped_refptr<os_crypt_async::Encryptor> encryptor) {
++    DictionaryHashStoreContents dictionary(job->snapshot);
++    auto transaction = job->store->BeginTransaction(&dictionary, encryptor);
++    for (const auto& path : job->paths) {
++      const bool reset = job->checks.at(path)->EnforceAndReport(
++          job->snapshot, transaction.get(), nullptr, encryptor.get());
++      CHECK(!reset);
++    }
++    return job;
++  }
++
++  std::unique_ptr<PrefHashStore> store;
++  base::DictValue snapshot;
++  TrackedPreferencesMap checks;
++  std::vector<std::string> paths;
++  std::vector<Report> reports;
++};
++
++void PrefHashFilter::PrepareBackgroundValidation(
++    std::unique_ptr<PrefHashStore> store,
++    const std::vector<prefs::mojom::TrackedPreferenceMetadataPtr>& metadata) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!encrypted_hashing_enabled_ || external_validation_hash_store_pair_) {
++    return;
++  }
++  auto job = std::make_unique<BackgroundValidation>();
++  job->store = std::move(store);
++  for (const auto& entry : metadata) {
++    const auto it = tracked_paths_.find(entry->name);
++    if (entry->enforcement_level !=
++            Metadata::EnforcementLevel::NO_ENFORCEMENT ||
++        it == tracked_paths_.end() ||
++        it->second->GetReportingId() != entry->reporting_id) {
++      return;
++    }
++    job->checks.emplace(entry->name,
++                        MakeTrackedPreference(*entry, reporting_ids_count_,
++                                              delegate_ ? job.get() : nullptr));
++  }
++  background_validation_ = std::move(job);
++}
++
++void PrefHashFilter::FinishBackgroundValidation(
++    std::unique_ptr<BackgroundValidation> job) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  for (auto& report : job->reports) {
++    std::move(report).Run(*delegate_->data.get());
++  }
++  FinishDeferredRevalidation(job->snapshot, user_prefs::kScheduleToFlushToDisk);
++}
++#endif
+ 
+ PrefHashFilter::PrefHashFilter(
+     std::unique_ptr<PrefHashStore> pref_hash_store,
+@@ -154,20 +269,8 @@ PrefHashFilter::PrefHashFilter(
+     const prefs::mojom::TrackedPreferenceMetadata& metadata =
+         *tracked_preferences[i];
+ 
+-    std::unique_ptr<TrackedPreference> tracked_preference;
+-    switch (metadata.strategy) {
+-      case PrefTrackingStrategy::ATOMIC:
+-        tracked_preference = std::make_unique<TrackedAtomicPreference>(
+-            metadata.name, metadata.reporting_id, reporting_ids_count,
+-            metadata.enforcement_level, metadata.value_type, delegate_ptr);
+-        break;
+-      case PrefTrackingStrategy::SPLIT:
+-        tracked_preference = std::make_unique<TrackedSplitPreference>(
+-            metadata.name, metadata.reporting_id, reporting_ids_count,
+-            metadata.enforcement_level, metadata.value_type, delegate_ptr);
+-        break;
+-    }
+-    DCHECK(tracked_preference);
++    auto tracked_preference =
++        MakeTrackedPreference(metadata, reporting_ids_count, delegate_ptr);
+ 
+     bool is_new = tracked_paths_
+                       .insert(std::make_pair(metadata.name,
+@@ -438,27 +541,16 @@ void PrefHashFilter::DeferredEncryptorRevalidation(
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   CHECK(encryptor_);
+ 
+-  // The transaction operates on our cloned dictionary from load time.
+-  DictionaryHashStoreContents dictionary_contents(pref_store_contents_at_load);
+-  std::unique_ptr<PrefHashStoreTransaction> transaction(
+-      pref_hash_store_->BeginTransaction(&dictionary_contents, encryptor_));
+-
+-  // Schedule a write to disk by updating a tracked preference. This is done to
+-  // ensure the newly computed encrypted hashes are flushed to the pref store.
+-  // This value will be replaced by another reset time stamp if there are any
+-  // reset prefs.
+-  std::string_view pref_to_write(user_prefs::kScheduleToFlushToDisk);
+-
+-  // First pass: Validate and reset any tampered preferences.
+-  for (const auto& [path, preference] : tracked_paths_) {
++  auto should_validate = [&](const std::string& path,
++                             const TrackedPreference& preference) {
+     // Skip re-validating any preference that was already reset during the
+     // synchronous pass.
+     if (already_reset_paths.count(path)) {
+-      continue;
++      return false;
+     }
+     const PrefService::Preference* pref = pref_service_->FindPreference(path);
+     if (!pref) {
+-      continue;
++      return false;
+     }
+ 
+     const base::Value* value_at_load =
+@@ -468,10 +560,65 @@ void PrefHashFilter::DeferredEncryptorRevalidation(
+           base::StrCat({"Settings.TrackedPreferences.TypeMismatch.Combination.",
+                         GetValueTypeString(pref->GetType()), "To",
+                         GetValueTypeString(value_at_load->type())});
+-      base::UmaHistogramExactLinear(
+-          histogram_name, preference->GetReportingId(), reporting_ids_count_);
++      base::UmaHistogramExactLinear(histogram_name, preference.GetReportingId(),
++                                    reporting_ids_count_);
++      return false;
++    }
++    return true;
++  };
++
++#if BUILDFLAG(IS_OHOS)
++  // Keep migration and any possible reset on the original sequence. A split
++  // preference with an unexpected type can reset even in report-only mode.
++  if (auto job = std::move(background_validation_);
++      job && migrated_paths_.empty() && already_reset_paths.empty() &&
++      base::ThreadPoolInstance::Get()) {
++    bool can_run = true;
++    for (const auto& [path, preference] : tracked_paths_) {
++      const auto* value = pref_store_contents_at_load.FindByDottedPath(path);
++      if (!job->checks.contains(path) ||
++          (job->checks.at(path)->GetType() == TrackedPreferenceType::SPLIT &&
++           value && !value->is_dict())) {
++        can_run = false;
++        break;
++      }
++    }
++    if (can_run) {
++      for (const auto& [path, preference] : tracked_paths_) {
++        if (should_validate(path, *preference)) {
++          job->paths.push_back(path);
++        }
++      }
++      job->snapshot = std::move(pref_store_contents_at_load);
++      base::ThreadPool::PostTaskAndReplyWithResult(
++          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++          base::BindOnce(&BackgroundValidation::Run, std::move(job),
++                         encryptor_),
++          base::BindOnce(&PrefHashFilter::FinishBackgroundValidation,
++                         weak_ptr_factory_.GetWeakPtr()));
++      return;
++    }
++  }
++#endif
++
++  // The transaction operates on our cloned dictionary from load time.
++  DictionaryHashStoreContents dictionary_contents(pref_store_contents_at_load);
++  std::unique_ptr<PrefHashStoreTransaction> transaction(
++      pref_hash_store_->BeginTransaction(&dictionary_contents, encryptor_));
++
++  // Schedule a write to disk by updating a tracked preference. This is done to
++  // ensure the newly computed encrypted hashes are flushed to the pref store.
++  // This value will be replaced by another reset time stamp if there are any
++  // reset prefs.
++  std::string_view pref_to_write(user_prefs::kScheduleToFlushToDisk);
++
++  // First pass: Validate and reset any tampered preferences.
++  for (const auto& [path, preference] : tracked_paths_) {
++    if (!should_validate(path, *preference)) {
+       continue;
+     }
++    const base::Value* value_at_load =
++        pref_store_contents_at_load.FindByDottedPath(path);
+ 
+     // Preferences migrated on first run (from initial preferences) were
+     // seeded before the encryptor was available and therefore lack encrypted
+@@ -508,8 +655,15 @@ void PrefHashFilter::DeferredEncryptorRevalidation(
+     UpdateTrackedPreferencesResetListInPrefStore(pref_store_contents_at_load);
+   }
+ 
++  FinishDeferredRevalidation(pref_store_contents_at_load, pref_to_write);
++}
++
++void PrefHashFilter::FinishDeferredRevalidation(
++    const base::DictValue& snapshot,
++    std::string_view pref_to_write) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   // This is the final validation pass. Log metrics if we haven't already.
+-  MaybeRecordTrackedPreferenceResetCount(pref_store_contents_at_load);
++  MaybeRecordTrackedPreferenceResetCount(snapshot);
+ 
+   pref_service_->SetString(
+       pref_to_write, base::NumberToString(base::Time::Now().ToInternalValue()));
+diff --git a/services/preferences/tracked/pref_hash_filter.h b/services/preferences/tracked/pref_hash_filter.h
+index 4d94b5ae41..57765393c5 100644
+--- a/services/preferences/tracked/pref_hash_filter.h
++++ b/services/preferences/tracked/pref_hash_filter.h
+@@ -26,6 +26,7 @@
+ #include "base/sequence_checker.h"
+ #include "base/task/deferred_sequenced_task_runner.h"
+ #include "base/values.h"
++#include "build/build_config.h"
+ #include "components/os_crypt/async/common/encryptor.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+@@ -133,6 +134,14 @@ class PrefHashFilter final : public InterceptablePrefFilter {
+ 
+   void SetMigratedPaths(base::span<const std::string> migrated_paths) override;
+ 
++#if BUILDFLAG(IS_OHOS)
++  // For the desktop report-only store. The worker owns a separate transaction
++  // and never accesses the live preferences or their Mojo connection.
++  void PrepareBackgroundValidation(
++      std::unique_ptr<PrefHashStore> store,
++      const std::vector<prefs::mojom::TrackedPreferenceMetadataPtr>& metadata);
++#endif
++
+  private:
+   // Friend fixtures for unit testing.
+   FRIEND_TEST_ALL_PREFIXES(PrefHashFilterTest,
+@@ -183,6 +192,9 @@ class PrefHashFilter final : public InterceptablePrefFilter {
+       base::DictValue pref_store_contents_at_load,
+       const std::set<std::string>& already_reset_paths);
+ 
++  void FinishDeferredRevalidation(const base::DictValue& snapshot,
++                                  std::string_view pref_to_write);
++
+   // Logs the metric of the number of preferences that were reset. Ensures this
+   // metric is only logged once per filter instance.
+   void MaybeRecordTrackedPreferenceResetCount(
+@@ -208,6 +220,12 @@ class PrefHashFilter final : public InterceptablePrefFilter {
+   using TrackedPreferencesMap =
+       absl::flat_hash_map<std::string, std::unique_ptr<TrackedPreference>>;
+ 
++#if BUILDFLAG(IS_OHOS)
++  struct BackgroundValidation;
++  std::unique_ptr<BackgroundValidation> background_validation_;
++  void FinishBackgroundValidation(std::unique_ptr<BackgroundValidation> job);
++#endif
++
+   std::unique_ptr<PrefHashStore> pref_hash_store_;
+ 
+   // A store and contents on which to perform extra validations without
+diff --git a/services/preferences/tracked/pref_hash_filter_unittest.cc b/services/preferences/tracked/pref_hash_filter_unittest.cc
+index e81ef2ec02..0f28f2fe51 100644
+--- a/services/preferences/tracked/pref_hash_filter_unittest.cc
++++ b/services/preferences/tracked/pref_hash_filter_unittest.cc
+@@ -2698,3 +2698,89 @@ INSTANTIATE_TEST_SUITE_P(PrefHashFilterTestInstance,
+                          PrefHashFilterEncryptedTest,
+                          testing::Values(EnforcementLevel::NO_ENFORCEMENT,
+                                          EnforcementLevel::ENFORCE_ON_LOAD));
++
++#if BUILDFLAG(IS_OHOS)
++namespace {
++
++class OhosPrefValidationTest : public testing::Test {
++ protected:
++  void SetUp() override {
++    features_.InitAndEnableFeature(tracked::kEncryptedPrefHashing);
++    os_crypt_ = os_crypt_async::GetTestOSCryptAsyncForTesting(true);
++    prefs_.registry()->RegisterStringPref(kScheduleToFlushToDisk, "0");
++    prefs_.registry()->RegisterListPref(user_prefs::kTrackedPreferencesReset);
++    prefs_.registry()->RegisterStringPref(kReportOnlyPref, "");
++    prefs_.registry()->RegisterDictionaryPref(kReportOnlySplitPref);
++  }
++
++  void Load(EnforcementLevel level) {
++    auto config = GetConfiguration(level);
++    using Remote =
++        mojo::Remote<prefs::mojom::TrackedPreferenceValidationDelegate>;
++    auto delegate = base::MakeRefCounted<base::RefCountedData<Remote>>(
++        Remote(receiver_.BindNewPipeAndPassRemote()));
++    filter_ = std::make_unique<PrefHashFilter>(
++        std::make_unique<MockPrefHashStore>(),
++        PrefHashFilter::StoreContentsPair(), config, mojo::NullRemote(),
++        std::move(delegate), std::size(kTestTrackedPrefs), os_crypt_.get());
++    filter_->SetPrefService(&prefs_);
++    auto worker_store = std::make_unique<MockPrefHashStore>();
++    worker_store->SetCheckResult(kReportOnlyPref,
++                                 ValueState::UNCHANGED_ENCRYPTED);
++    worker_store->SetCheckResult(kReportOnlySplitPref,
++                                 ValueState::UNCHANGED_ENCRYPTED);
++    filter_->PrepareBackgroundValidation(std::move(worker_store), config);
++    filter_->SetOnDeferredRevalidationCompleteForTesting(
++        base::BindLambdaForTesting([this] { ++completions_; }));
++    base::DictValue contents;
++    contents.Set(kReportOnlyPref, "loaded");
++    contents.Set(kReportOnlySplitPref, base::DictValue().Set("test", true));
++    filter_->FilterOnLoad(base::DoNothing(), std::move(contents));
++    // Run the deferred UI task without allowing ThreadPool work to execute.
++    base::RunLoop().RunUntilIdle();
++  }
++
++  base::test::TaskEnvironment tasks_{
++      base::test::TaskEnvironment::ThreadPoolExecutionMode::QUEUED};
++  base::test::ScopedFeatureList features_;
++  TestingPrefServiceSimple prefs_;
++  std::unique_ptr<os_crypt_async::OSCryptAsync> os_crypt_;
++  scoped_refptr<MockValidationDelegateRecord> record_ =
++      base::MakeRefCounted<MockValidationDelegateRecord>();
++  MockValidationDelegate delegate_{record_};
++  mojo::Receiver<prefs::mojom::TrackedPreferenceValidationDelegate> receiver_{
++      &delegate_};
++  int completions_ = 0;
++  std::unique_ptr<PrefHashFilter> filter_;
++};
++
++TEST_F(OhosPrefValidationTest, ReportsOnOwnerWithoutReplacingLiveValues) {
++  Load(EnforcementLevel::NO_ENFORCEMENT);
++  EXPECT_EQ(0, completions_);
++  prefs_.SetString(kReportOnlyPref, "edited");
++  tasks_.RunUntilIdle();
++  EXPECT_EQ(1, completions_);
++  EXPECT_EQ("edited", prefs_.GetString(kReportOnlyPref));
++  EXPECT_NE("0", prefs_.GetString(kScheduleToFlushToDisk));
++  EXPECT_EQ(2u,
++            record_->CountValidationsOfState(ValueState::UNCHANGED_ENCRYPTED));
++}
++
++TEST_F(OhosPrefValidationTest, ShutdownDropsReply) {
++  Load(EnforcementLevel::NO_ENFORCEMENT);
++  filter_.reset();
++  tasks_.RunUntilIdle();
++  EXPECT_EQ(0, completions_);
++  EXPECT_EQ("0", prefs_.GetString(kScheduleToFlushToDisk));
++}
++
++TEST_F(OhosPrefValidationTest, EnforcingStoreStaysOnOriginalSequence) {
++  Load(EnforcementLevel::ENFORCE_ON_LOAD);
++  EXPECT_EQ(1, completions_);
++  tasks_.RunUntilIdle();
++  EXPECT_EQ(0u,
++            record_->CountValidationsOfState(ValueState::UNCHANGED_ENCRYPTED));
++}
++
++}  // namespace
++#endif
+diff --git a/services/preferences/tracked/tracked_persistent_pref_store_factory.cc b/services/preferences/tracked/tracked_persistent_pref_store_factory.cc
+index e1de1d1942..e2bae424c6 100644
+--- a/services/preferences/tracked/tracked_persistent_pref_store_factory.cc
++++ b/services/preferences/tracked/tracked_persistent_pref_store_factory.cc
+@@ -10,6 +10,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "build/build_config.h"
+@@ -126,6 +127,15 @@ PersistentPrefStore* CreateTrackedPersistentPrefStore(
+                                                    temp_scoped_dir_cleaner),
+           unprotected_configuration, mojo::NullRemote(),
+           validation_delegate_ref, config->reporting_ids_count, os_crypt));
++#if BUILDFLAG(IS_OHOS)
++  if (os_crypt && !unprotected_configuration.empty() &&
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    unprotected_pref_hash_filter->PrepareBackgroundValidation(
++        CreatePrefHashStore(*config, /*use_super_hmac=*/false,
++                            /*use_super_encrypted_hash=*/false),
++        unprotected_configuration);
++  }
++#endif
+   std::unique_ptr<PrefHashFilter> protected_pref_hash_filter(new PrefHashFilter(
+       CreatePrefHashStore(*config, /*use_super_hmac=*/true,
+                           /*use_super_encrypted_hash=*/true),
 diff --git a/services/resource_coordinator/memory_instrumentation/queued_request_dispatcher.cc b/services/resource_coordinator/memory_instrumentation/queued_request_dispatcher.cc
 index 1d7a0d92eb..1823c3b834 100644
 --- a/services/resource_coordinator/memory_instrumentation/queued_request_dispatcher.cc

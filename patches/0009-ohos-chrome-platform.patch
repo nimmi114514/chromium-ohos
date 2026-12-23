@@ -10711,7 +10711,7 @@ index 0e14bb7d5f..e8992e1787 100644
  # This is the public interface for the user education service.
  source_set("user_education") {
 diff --git a/chrome/browser/ui/views/BUILD.gn b/chrome/browser/ui/views/BUILD.gn
-index fc288091ed..a227057879 100644
+index fc288091ed..5ee51e7e6b 100644
 --- a/chrome/browser/ui/views/BUILD.gn
 +++ b/chrome/browser/ui/views/BUILD.gn
 @@ -496,7 +496,7 @@ if (is_win || is_linux || is_chromeos) {
@@ -10761,7 +10761,7 @@ index fc288091ed..a227057879 100644
  }
  
  source_set("chrome_browser_main_extra_parts_views") {
-@@ -1317,6 +1332,16 @@ source_set("chrome_browser_main_extra_parts_views") {
+@@ -1317,6 +1332,17 @@ source_set("chrome_browser_main_extra_parts_views") {
      "//ui/base:features",
      "//ui/display",
    ]
@@ -10771,6 +10771,7 @@ index fc288091ed..a227057879 100644
 +    deps += [
 +      "//chrome/browser/ui/ohos:browser_integration_headers",
 +      "//ohos/adapter:adapter",
++      "//skia",
 +      "//ui/native_theme",
 +      "//ui/ozone",
 +    ]
@@ -10778,7 +10779,7 @@ index fc288091ed..a227057879 100644
    if (is_chromeos) {
      deps += [ "//ui/wm" ]
    }
-@@ -1963,7 +1988,7 @@ if (!is_chromeos_device) {
+@@ -1963,7 +1989,7 @@ if (!is_chromeos_device) {
        sources += [ "keyboard_access_interactive_uitest.cc" ]
      }
  
@@ -10787,7 +10788,7 @@ index fc288091ed..a227057879 100644
        sources += [ "default_link_capturing_interactive_uitest.cc" ]
      }
  
-@@ -2010,7 +2035,7 @@ if (!is_chromeos_device) {
+@@ -2010,7 +2036,7 @@ if (!is_chromeos_device) {
        "//ui/web_dialogs:test_support",
      ]
  
@@ -11025,10 +11026,10 @@ index 2d36e44a69..4fe8dd2f21 100644
    if (anchor == Anchor::kCustomTabBar &&
 diff --git a/chrome/browser/ui/views/chrome_browser_main_extra_parts_views_ohos.cc b/chrome/browser/ui/views/chrome_browser_main_extra_parts_views_ohos.cc
 new file mode 100644
-index 0000000000..64a493e120
+index 0000000000..3027d98086
 --- /dev/null
 +++ b/chrome/browser/ui/views/chrome_browser_main_extra_parts_views_ohos.cc
-@@ -0,0 +1,369 @@
+@@ -0,0 +1,383 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -11064,12 +11065,14 @@ index 0000000000..64a493e120
 +#include <optional>
 +#include <string_view>
 +
++#include "base/command_line.h"
 +#include "base/files/file_path.h"
 +#include "base/files/file_util.h"
 +#include "base/functional/bind.h"
 +#include "base/json/json_reader.h"
 +#include "base/logging.h"
 +#include "base/path_service.h"
++#include "base/task/thread_pool.h"
 +#include "base/trace_event/trace_log.h"
 +#include "chrome/browser/ui/ohos/browser_exit_monitor_ohos.h"
 +#include "chrome/browser/ui/ohos/execute_command_singleton.h"
@@ -11080,6 +11083,8 @@ index 0000000000..64a493e120
 +#include "ohos/adapter/native_theme/native_theme_adapter.h"
 +#include "ohos/adapter/res_sched/res_sched.h"
 +#include "ohos/adapter/tracing/tracing_adapter.h"
++#include "skia/ext/font_utils.h"
++#include "third_party/skia/include/core/SkFontMgr.h"
 +#include "ui/native_theme/native_theme.h"
 +#include "ui/ozone/public/ozone_platform.h"
 +#include "ui/ozone/public/platform_window_manager.h"
@@ -11392,6 +11397,16 @@ index 0000000000..64a493e120
 +  ohos::adapter::tracing::TracingAdapter& instance =
 +      ohos::adapter::tracing::TracingAdapter::GetInstance();
 +  instance.RegisterTracingCallback(TraceControllerCallback);
++
++  // The OHOS font manager scans system font files on first use. Start its
++  // one-time initialization when the thread pool opens, in parallel with GPU
++  // and profile startup. The first actual font request still uses the same
++  // thread-safe Skia singleton, including when the worker hasn't started yet.
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    base::ThreadPool::PostTask(
++        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++        base::BindOnce([] { skia::DefaultFontMgr(); }));
++  }
 +}
 +
 +void ChromeBrowserMainExtraPartsViewsOHOS::PostMainMessageLoopRun() {
