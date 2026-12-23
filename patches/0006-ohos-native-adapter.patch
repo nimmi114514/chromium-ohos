@@ -28588,10 +28588,10 @@ index 0000000000..67a6b73e4b
 +}
 diff --git a/ohos/adapter/window/app_window_adapter.cc b/ohos/adapter/window/app_window_adapter.cc
 new file mode 100644
-index 0000000000..7bed098c9f
+index 0000000000..ccb102d72d
 --- /dev/null
 +++ b/ohos/adapter/window/app_window_adapter.cc
-@@ -0,0 +1,347 @@
+@@ -0,0 +1,354 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -28737,6 +28737,13 @@ index 0000000000..7bed098c9f
 +  auto jsFunc = ohos::adapter::GetJSFunction("AppWindow.SetTitle");
 +  if (jsFunc) {
 +    jsFunc->Invoke<void>(title, id);
++  }
++}
++
++void AppWindowAdapter::NotifyFirstPresentation(const std::string& window_id) {
++  // Only the desktop shell registers a starting-window listener.
++  if (auto* func = aki::JSBind::GetJSFunction("AppWindow.FirstPresentation")) {
++    func->InvokeAsync<void>(window_id);
 +  }
 +}
 +
@@ -28941,10 +28948,10 @@ index 0000000000..7bed098c9f
 +}  // namespace ohos::adapter::window
 diff --git a/ohos/adapter/window/app_window_adapter.h b/ohos/adapter/window/app_window_adapter.h
 new file mode 100644
-index 0000000000..83948f20b9
+index 0000000000..ccf556b500
 --- /dev/null
 +++ b/ohos/adapter/window/app_window_adapter.h
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,93 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -29010,6 +29017,7 @@ index 0000000000..83948f20b9
 +                       int32_t max_height,
 +                       int32_t id);
 +  void SetTitle(const std::string& title, int32_t id);
++  void NotifyFirstPresentation(const std::string& window_id);
 +  void SetContinuationUrl(int32_t id, const std::string& url);
 +  void SetCaptionHeight(int32_t id, int32_t height_px);
 +  void SetStatusBarColor(int32_t id, int32_t rgb, bool light_icons);

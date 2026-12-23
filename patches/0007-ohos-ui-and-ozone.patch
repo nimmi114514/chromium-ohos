@@ -22468,10 +22468,10 @@ index 0000000000..d0c4497866
 \ No newline at end of file
 diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_ohos.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_ohos.cc
 new file mode 100644
-index 0000000000..fa04142349
+index 0000000000..10673de0fb
 --- /dev/null
 +++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_ohos.cc
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,315 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -22505,6 +22505,7 @@ index 0000000000..fa04142349
 +
 +#include "base/logging.h"
 +#include "ohos/adapter/cursor/cursor.h"
++#include "ohos/adapter/window/app_window_adapter.h"
 +#include "ohos/adapter/xcomponent/adapter/window_adapter.h"
 +#include "ohos/adapter/task_runner/main_thread_task_runner.h"
 +#include "ohos/adapter/xcomponent/xcomponent_manager.h"
@@ -22569,6 +22570,9 @@ index 0000000000..fa04142349
 +  }
 +  surface_finalized_ = true;
 +  const std::string window_id = window->GetWindowUniqueId();
++  // The ArkUI host may draw well before the first browser buffer is ready.
++  ohos::adapter::window::AppWindowAdapter::GetInstance()
++      .NotifyFirstPresentation(window_id);
 +  auto cancelled = surface_background_cancelled_;
 +  ohos::adapter::taskRunner::MainThreadTaskRunner::GetInstance().PostTask(
 +      [window_id, cancelled]() {

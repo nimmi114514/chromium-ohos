@@ -33,12 +33,12 @@
     {
       "name": "0006-ohos-native-adapter.patch",
       "files": 413,
-      "sha256": "0562effd156953bc4c1591ee0353145ed7db4a775ca319f19719acce22f8b72d"
+      "sha256": "fbcbfbad8d20d772f91f79d267b44a490c3fbc43a30fbdf6b5bc07046c51ee80"
     },
     {
       "name": "0007-ohos-ui-and-ozone.patch",
       "files": 226,
-      "sha256": "e27aa25288b284875410768002ce04930f5a63e3788887b38505d4a2cf8cac1e"
+      "sha256": "ca1e45ca3da1b7112eb281bfd0cc249b49b96154e6c6806104f2f291e8e1fb15"
     },
     {
       "name": "0008-ohos-third-party-platforms.patch",
