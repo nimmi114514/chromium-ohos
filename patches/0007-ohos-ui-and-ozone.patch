@@ -13232,7 +13232,7 @@ index 0000000000..a52ac30aa4
 +  EventPointerType pointer_type =
 +      ConvertOHToolTypeToEventPointerType(ohos_touch_point_tool_type);
 +
-+  PointerDetails pointer_details(pointer_type, ohos_touch_event.id, 0.0, 0.0,
++  PointerDetails pointer_details(pointer_type, ohos_touch_event.id, 10.0f, 10.0f,
 +                                 ohos_touch_event.force, 0.0, coordinate.tilt_x,
 +                                 coordinate.tilt_y);
 +
@@ -14671,7 +14671,7 @@ index 0000000000..26de384466
 +                                touch_event_data.display_y);
 +  EventPointerType pointer_type = GetPointType(touch_event_data.tool_type);
 +  PointerDetails pointer_details(
-+      pointer_type, touch_event_data.id, 0.0, 0.0, touch_event_data.force, 0.0,
++      pointer_type, touch_event_data.id, 10.0f, 10.0f, touch_event_data.force, 0.0,
 +      touch_event_data.tilt_x, touch_event_data.tilt_y);
 +  TouchEvent event(type, touch_location, EventTimeForNow(), pointer_details);
 +  if (type != EventType::kTouchMoved) {
