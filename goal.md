@@ -2,10 +2,12 @@
 
 ## 当前待办概览
 
-2026-12-24 更新。以下三项仍需测量或决定技术方案。已实现功能的回归检查单列在[手机版验证表](#已有验证与待办)和[桌面版设备验证表](#设备和窗口验证)。
+2026-12-24 更新。以下列出待修复、排查和评估的项目。已实现功能的回归检查单列在[手机版验证表](#已有验证与待办)和[桌面版设备验证表](#设备和窗口验证)。
 
 | 目标 | 下一步 |
 | --- | --- |
+| [手机系统文件打开方式](#系统文件打开方式) | 补齐文件类型声明和接收处理，让用户能从系统选择 Chromium 打开所有已支持的文件格式。 |
+| [DeepSeek API 充值未拉起微信](#deepseek-api-充值未拉起微信) | 确认支付页面提供的跳转方式，定位从网页点击到微信收银台之间的中断位置。 |
 | [手机冷启动与标签页恢复](#冷启动与标签页恢复) | 用同一组页面对照出境易中的 Android Chrome，分开测首屏、活动页实际绘制和首次可交互时间。 |
 | [手机 PDF 阅读与文本选择](#pdf-阅读与文本选择) | 用带文字层的中英文 PDF 验证选词和复制，再对比 PDFKit、Chromium 原生阅读器和 ArkWeb。 |
 | [桌面版冷启动](#桌面版冷启动) | 补测首次输入、多标签会话和正常退出。在鸿蒙 PC 及外接显示器上核对首窗位置、缩放和耗时。 |
@@ -97,6 +99,24 @@
 - 手机壳与桌面壳独立构建。手机内核在隔离环境依次使用配套 HAP 工程的 `phone/native/phone-ui.patch` 和本仓库的 [手机媒体补丁](phone/README.md)。两端主库不可互换。
 - 手机启动时查询原生子进程能力。设备不支持或查询失败时，普通网页和浏览器共用一个进程，缺少独立渲染进程的隔离。部分 Google 身份恢复流程在单进程下需要重启，会关闭无痕标签。
 - 自编 V8 已接入 JIT 自动判断。原生 `ShouldDisableJit` 检查安全模式、可写代码内存授权和代码页权限，`CmdArgsHelper.ets` 在探测失败或条件不满足时回退到 JITless。签名授权或启动参数均不足以证明机器码实际执行。
+
+### 待修复与排查
+
+#### 系统文件打开方式
+
+**已确认缺少声明。** 用户反馈系统「打开方式」里找不到 Chromium。核对手机版 1.1.3 签名 HAP 与 `phone/module.json5`，`EntryAbility` 的 `viewData` 只声明了 HTTP 和 HTTPS。应用已运行时，`phone/ets/EntryAbility.ets` 的 `handleNewWant` 也只处理这两类网址。浏览器内能预览文件，仍需单独接入系统的文件打开流程。
+
+- [ ] 对照同版本 Android Chromium 的 `chrome/android/java/AndroidManifest.xml` 和手机版实际可用的查看器、解码器，列出所有能直接打开的文件格式及对应的 UTD、MIME 和扩展名。先覆盖 HTML/HTM、MHTML/MHT、PDF，再逐项核对 XHTML、纯文本、图片、音频、视频等。只支持下载的格式不注册，避免用全类型通配符。
+- [ ] 按[鸿蒙文件打开规范](https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/application-models/file-processing-apps-startup.md)配置 `ohos.want.action.viewData`、`file`、具体类型和 `linkFeature: FileOpen`。冷启动和已运行时都要消费系统授权的文件 URI，保留原标签，正确分派到网页、归档、PDF 或媒体查看器。限制读取范围，处理权限失效、文件损坏和临时文件清理。
+- [ ] 从文件管理器及其他应用逐类验证「出现 Chromium → 选中后打开正确内容 → 返回来源应用」。覆盖中文及空格文件名、类型缺失或不匹配、重复打开、无权限和不支持的格式。确认不会重复开页、再次下载或循环弹出选择器。
+
+#### DeepSeek API 充值未拉起微信
+
+**用户反馈，尚未复现。** 目前仅知手机点击微信支付后未进入微信，未知是否出现外部应用确认框。手机版 `querySchemes` 未列出 `weixin`，但 `phone/ets/PhoneExternalLinks.ets` 遇到[未声明查询协议的错误 17700056](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/errorcode-bundle/)仍允许展示确认框。仅凭缺少该声明无法确定故障原因。
+
+- [ ] 对照同一设备的系统浏览器，先确认页面提供的是二维码、[微信 H5 支付](https://pay.wechatpay.cn/doc/v3/merchant/4012791831)、自定义协议还是 Android 专用链接。若停在中间页，核对移动版与桌面版 UA、跳转方式和[来源校验](https://pay.wechatpay.cn/doc/v3/merchant/4012791845)。
+- [ ] 未出现确认框时，沿 `phone/native/phone-ui.patch` 的外部协议对话框、`PhoneBrowser.ets` 和 `PhoneExternalLinks.ets` 检查重定向或新窗口是否丢失用户手势、发起标签是否仍可见、协议是否被过滤、系统查询是否返回无处理应用。确认后仍未拉起时，检查 `phone/native/phone-hap.patch` 中的 `ExternalProtocolAdapter`、系统 Want 匹配和 `startAbility` 错误码。
+- [ ] 用模拟页面覆盖直接点击、重定向、新窗口、取消、微信未安装和后台自动跳转。保留手势和用户确认，禁止静默唤起或针对单个站点绕过检查。仅记录阶段、协议类别和错误码，不记录订单、支付链接或凭据。最终由用户确认能进入微信收银台并取消返回原页，无需付款。
 
 ### 待评估的改进
 
