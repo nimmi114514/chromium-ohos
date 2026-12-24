@@ -1385,6 +1385,40 @@ index cefb95bba0..a8aa60b767 100644
  
  source_set("chooser_controller") {
    sources = [
+diff --git a/chrome/browser/chrome_browser_field_trials.cc b/chrome/browser/chrome_browser_field_trials.cc
+index 27d29be316..e23c1da364 100644
+--- a/chrome/browser/chrome_browser_field_trials.cc
++++ b/chrome/browser/chrome_browser_field_trials.cc
+@@ -55,6 +55,11 @@
+ #include "ui/gl/gl_switches.h"
+ #endif
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "chrome/browser/ui/ui_features.h"
++#include "ui/base/ui_base_features.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chrome/common/channel_info.h"
+ #include "chromeos/ash/services/multidevice_setup/public/cpp/first_run_field_trial.h"
+@@ -127,6 +132,17 @@ void ChromeBrowserFieldTrials::RegisterFeatureOverrides(
+     base::FeatureList* feature_list) {
+   variations::FeatureOverrides feature_overrides(*feature_list);
+ 
++#if BUILDFLAG(IS_OHOS)
++  // Match the desktop UI rollout without enabling it in the phone shell.
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    feature_overrides.EnableFeature(features::kAppMenuGlowUp);
++    feature_overrides.EnableFeature(features::kRoundedIcons);
++    feature_overrides.EnableFeature(features::kTabStripDeclutter);
++    feature_overrides.EnableFeature(features::kToolbarGlowUp);
++    feature_overrides.EnableFeature(features::kWebuiRefresh2026);
++  }
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #if BUILDFLAG(IS_DESKTOP_ANDROID)
+   // Nota bene: Anything here is expected to be short-lived, unless deemed too
 diff --git a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
 index 2856518622..59c940db03 100644
 --- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
@@ -10823,6 +10857,51 @@ index 50cbcd447e..8b194d8b6a 100644
  
  import("//build/config/ui.gni")
  import("//extensions/buildflags/buildflags.gni")
+diff --git a/chrome/browser/ui/views/app_menu/app_menu_zoom_view.cc b/chrome/browser/ui/views/app_menu/app_menu_zoom_view.cc
+index 7612c2e350..c9f3b36795 100644
+--- a/chrome/browser/ui/views/app_menu/app_menu_zoom_view.cc
++++ b/chrome/browser/ui/views/app_menu/app_menu_zoom_view.cc
+@@ -42,6 +42,10 @@
+ #include "ui/views/controls/separator.h"
+ #include "ui/views/view_utils.h"
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "ohos/adapter/context/context_adapter.h"
++#endif
++
+ namespace {
+ 
+ constexpr int kZoomCircularButtonSize = 28;
+@@ -109,10 +113,20 @@ void AppMenuZoomView::BuildZoomChildControls(
+     actions::BaseAction* zoom_row_action_item,
+     views::ActionViewController* action_view_controller,
+     base::flat_map<int, raw_ptr<actions::BaseAction>>& command_to_action_map) {
++#if BUILDFLAG(IS_OHOS)
++  // Match the classic menu in tablet mode, including the divider.
++  const bool show_fullscreen =
++      ohos::adapter::ContextAdapter::GetInstance().IsPcMode();
++#else
++  constexpr bool show_fullscreen = true;
++#endif
+   for (auto& zoom_child_holder :
+        zoom_row_action_item->GetChildren().children()) {
+     actions::ActionItem* zoom_child = zoom_child_holder->GetActionItem();
+     actions::ActionId zoom_action_id = zoom_child->GetActionId().value();
++    if (!show_fullscreen && zoom_action_id == kActionFullscreen) {
++      continue;
++    }
+     command_to_action_map[zoom_action_id] = zoom_child_holder.get();
+ 
+     if (zoom_action_id == kActionZoomNormal) {
+@@ -149,7 +163,7 @@ void AppMenuZoomView::BuildZoomChildControls(
+           },
+           base::Unretained(this), zoom_child_holder.get()));
+ 
+-      if (zoom_action_id == kActionZoomPlus) {
++      if (show_fullscreen && zoom_action_id == kActionZoomPlus) {
+         auto separator = std::make_unique<views::Separator>();
+         separator->SetOrientation(views::Separator::Orientation::kVertical);
+         separator->SetColorId(kColorAppMenuZoomSeparator);
 diff --git a/chrome/browser/ui/views/autofill/BUILD.gn b/chrome/browser/ui/views/autofill/BUILD.gn
 index 7ad1539b4b..13732caee0 100644
 --- a/chrome/browser/ui/views/autofill/BUILD.gn
