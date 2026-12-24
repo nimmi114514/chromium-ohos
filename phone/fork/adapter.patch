@@ -1,0 +1,359 @@
+--- a/ohos/adapter/multiprocess/BUILD.gn
++++ b/ohos/adapter/multiprocess/BUILD.gn
+@@ -36,6 +36,10 @@
+     "app_spawn_communication.h",
+     "child_process_manager.cc",
+     "child_process_manager.h",
++    "fork_server_ohos.cc",
++    "fork_server_ohos.h",
++    "phone_fork_adapter.cc",
++    "phone_fork_adapter.h",
+     "scoped_socket.cc",
+     "scoped_socket.h",
+     "unix_domain_socket_helper.cc",
+--- a/ohos/adapter/web_entry/web_entry.cc
++++ b/ohos/adapter/web_entry/web_entry.cc
+@@ -42,6 +42,8 @@
+ #include "ohos/adapter/common/logging.h"
+ #include "ohos/adapter/multiprocess/app_spawn_communication.h"
+ #include "ohos/adapter/multiprocess/command_line/command_line.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
++#include "ohos/adapter/multiprocess/phone_fork_adapter.h"
+
+ using namespace std::chrono_literals;
+ namespace ohos::adapter::web_entry {
+@@ -85,12 +87,17 @@
+   if (status != 0 || !should_start)
+     return status;
+
+-  ohos::adapter::multiprocess::CommandLine::InitForCurrentProcess(args);
++  // Single snapshot before Chromium creates threads. The profile guard above
++  // has already selected the directory. Only process switches can change.
++  ohos::phone_fork::PrepareBrowser(effective_args);
++  ohos::adapter::multiprocess::CommandLine::InitForCurrentProcess(effective_args);
+   std::thread chromium_main_thread([args = std::move(effective_args)] {
+     auto loader = BasicLoader::Create(USE_LOADER_TARGET);
+     const int result = loader->StartMainProcess(args);
+     if (result != 0)
+       LOGE("Browser main returned %{public}d", result);
++    if (ohos::phone_fork::IsPhoneForkBrowser())
++      ohos::phone_fork::StopOhosForkServer();
+     g_browser_start.Finish();
+     DestroyBrowser();
+   });
+@@ -162,6 +169,10 @@
+
+     cstrs.push_back(commands[i].data());
+   }
++  if (!loader)
++    return -1;
++  if (ohos::phone_fork::IsOhosForkChild())
++    ohos::phone_fork::ReportOhosForkStage(ohos::phone_fork::OhosForkStage::kChromeMain);
+   auto result = loader->StartChildProcess(process_type, cstrs.size(), cstrs.data());
+   LOGI("RunIsolateProcessType ret = %{public}d", result);
+   return result;
+--- a/ohos/adapter/multiprocess/native_child_process/native_child_process_main.cc
++++ b/ohos/adapter/multiprocess/native_child_process/native_child_process_main.cc
+@@ -41,6 +41,8 @@
+ #include "ohos/adapter/multiprocess/app_spawn_communication.h"
+ #include "ohos/adapter/multiprocess/command_line/command_line_helper.h"
+ #include "ohos/adapter/web_entry/web_entry.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
++#include "ohos/adapter/multiprocess/phone_fork_adapter.h"
+
+ using namespace std::chrono_literals;
+ using namespace ohos::adapter;
+@@ -72,6 +74,8 @@
+ }
+
+ void ChildMain(NativeChildProcess_Args args) {
++  if (ohos::phone_fork::IsOhosForkChild())
++    ohos::phone_fork::RunBrowserChild(args);
+   if (args.entryParams == nullptr) {
+     return;
+   }
+--- a/ohos/adapter/multiprocess/child_process_manager.cc
++++ b/ohos/adapter/multiprocess/child_process_manager.cc
+@@ -60,6 +60,8 @@
+ #include "ohos/adapter/aki_hook/aki_hook.h"
+ #include "ohos/adapter/common/logging.h"
+ #include "ohos/adapter/common/trace.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
++#include "ohos/adapter/multiprocess/phone_fork_adapter.h"
+ #include "ohos/adapter/xcomponent/adapter/window_adapter.h"
+
+ namespace ohos::adapter::multiprocess {
+@@ -199,6 +201,8 @@
+ }
+
+ ChildProcessManager::ChildProcessManager() {
++  if (ohos::phone_fork::IsPhoneForkBrowser())
++    return;
+   if (native_api_.SupportsNativeChildProcessExitCallback()) {
+     Ability_NativeChildProcess_ErrCode err =
+         native_api_.RegisterNativeChildProcessExitCallback(
+@@ -252,6 +256,18 @@
+ int32_t ChildProcessManager::WaitChildPid(const int32_t pid,
+                                           int* status,
+                                           const bool can_block) {
++  if (ohos::phone_fork::IsPhoneForkBrowser()) {
++    if (can_block)
++      ohos::phone_fork::WaitForOhosForkChild(pid, 1000, nullptr);
++    auto child = ohos::phone_fork::GetOhosForkChildStatus(pid);
++    if (!child || (!child->running && child->wait_status < 0))
++      return -1;
++    if (child->running)
++      return 0;
++    if (status)
++      *status = child->wait_status;
++    return pid;
++  }
+   if (!monitor_) {
+     return -1;
+   }
+@@ -266,6 +282,11 @@
+     bool is_isolated) {
+   TRACE_EVENT_0("ChildProcessManager::StartChildProcess");
+
++  if (ohos::phone_fork::IsPhoneForkBrowser()) {
++    if (is_isolated || (!entry_point.empty() && entry_point != kDefaultEntryPoint))
++      return kInvalidPid;
++    return ohos::phone_fork::LaunchBrowserChild(commands, fds_to_remap);
++  }
+   LogStartChildProcessFixesCommands(commands);
+
+ #if !defined(ENABLE_ISOLATED_CHILD_PROCESS)
+@@ -562,6 +583,8 @@
+ }
+
+ pid_t Waitpid(pid_t handle, int* status, int nonBlocking) {
++  if (ohos::phone_fork::IsPhoneForkBrowser())
++    return ChildProcessManager::GetInstance().WaitChildPid(handle, status, !nonBlocking);
+   bool childProcessExist = CheckProcessDirectoryExists(handle);
+   LOGI("[ChildProcess] Check Process Exists: %{public}d pid: %{public}d",
+        childProcessExist, handle);
+--- a/content/browser/child_process_launcher_helper_ohos.cc
++++ b/content/browser/child_process_launcher_helper_ohos.cc
+@@ -31,6 +31,9 @@
+
+ #include "base/base_switches.h"
+ #include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/time/time.h"
+ #include "base/path_service.h"
+ #include "base/posix/global_descriptors.h"
+ #include "base/trace_event/trace_event.h"
+@@ -47,6 +50,7 @@
+ #include "content/public/common/content_switches.h"
+ #include "content/public/common/result_codes.h"
+ #include "content/browser/sandboxed_process_launcher_delegate.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+
+ namespace content {
+ namespace internal {
+@@ -87,7 +91,9 @@
+     if (GetProcessType() == switches::kRendererProcess) {
+       const int sandbox_fd = SandboxHostLinux::GetInstance()->GetChildSocket();
+       options->fds_to_remap.emplace_back(sandbox_fd, GetSandboxFD());
+-      options->is_isolated_process = true;
++      // Native appspawn can request a different UID. The opt-in fork
++      // experiment is same-UID and keeps Chromium's sandbox socket above.
++      options->is_isolated_process = !ohos::phone_fork::IsPhoneForkBrowser();
+     }
+
+     options->environment = delegate_->GetEnvironment();
+@@ -115,6 +121,13 @@
+   *is_synchronous_launch = true;
+   ChildProcessLauncherHelper::Process process;
+   process.process = base::LaunchProcess(*command_line(), *options);
++  if (::ohos::phone_fork::IsPhoneForkBrowser() && process.process.IsValid()) {
++    GetProcessLauncherTaskRunner()->PostDelayedTask(
++        FROM_HERE, base::BindOnce(&::ohos::phone_fork::LogOhosForkStatus,
++                                  process.process.Handle(),
++                                  GetProcessType() == switches::kRendererProcess),
++        base::Seconds(3));
++  }
+   *launch_result = process.process.IsValid() ? LAUNCH_RESULT_SUCCESS
+                                              : LAUNCH_RESULT_FAILURE;
+
+--- a/content/app/content_main_runner_impl.cc
++++ b/content/app/content_main_runner_impl.cc
+@@ -223,6 +223,7 @@
+ #if BUILDFLAG(IS_OHOS)
+ #include "content/browser/sandbox_host_linux.h"
+ #include "ohos/adapter/multiprocess/app_spawn_communication.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #endif
+
+ namespace content {
+@@ -910,6 +911,8 @@
+   for (auto & [id, fd] : ids_fds_map) {
+     g_fds->Set(id, fd);
+   }
++  if (ohos::phone_fork::IsOhosForkChild())
++    ohos::phone_fork::ReportOhosForkStage(ohos::phone_fork::OhosForkStage::kAcceptInvitation);
+ #endif
+
+ // On Android, the shared descriptors are passed through the Java service,
+--- a/content/child/child_thread_impl.cc
++++ b/content/child/child_thread_impl.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "content/child/child_thread_impl.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+
+ #include <signal.h>
+
+@@ -636,6 +637,8 @@
+     }
+     child_process_pipe_for_receiver =
+         invitation.ExtractMessagePipe(kChildProcessReceiverAttachmentName);
++    if (::ohos::phone_fork::IsOhosForkChild())
++      ::ohos::phone_fork::ReportOhosForkStage(::ohos::phone_fork::OhosForkStage::kInvitationAccepted);
+     child_process_host_pipe_for_remote =
+         invitation.ExtractMessagePipe(kChildProcessHostRemoteAttachmentName);
+     if (options.with_legacy_ipc_channel) {
+@@ -809,10 +812,14 @@
+ }
+
+ void ChildThreadImpl::OnChannelConnected(int32_t peer_pid) {
++  if (::ohos::phone_fork::IsOhosForkChild())
++    ::ohos::phone_fork::ReportOhosForkStage(::ohos::phone_fork::OhosForkStage::kConnected);
+   channel_connected_factory_.reset();
+ }
+
+ void ChildThreadImpl::OnChannelError() {
++  if (::ohos::phone_fork::IsOhosForkChild())
++    ::ohos::phone_fork::ReportOhosForkStage(::ohos::phone_fork::OhosForkStage::kChannelError);
+   on_channel_error_called_ = true;
+   // If this thread runs in the browser process, only Thread::Stop should
+   // stop its message loop. Otherwise, QuitWhenIdle could race Thread::Stop.
+@@ -928,6 +935,8 @@
+ void ChildThreadImpl::SetBatterySaverMode(bool battery_saver_mode_enabled) {}
+
+ void ChildThreadImpl::EnsureConnected(int connection_timeout) {
++  if (::ohos::phone_fork::IsOhosForkChild())
++    ::ohos::phone_fork::ReportOhosForkStage(::ohos::phone_fork::OhosForkStage::kConnectionTimeout);
+   VLOG(0) << "Terminating current process after " << connection_timeout
+           << " seconds with no connection.";
+   base::Process::TerminateCurrentProcessImmediately(0);
+--- a/ohos/adapter/web_entry/chrome/chrome_loader.cc
++++ b/ohos/adapter/web_entry/chrome/chrome_loader.cc
+@@ -39,6 +39,7 @@
+
+ #include "ohos/adapter/common/logging.h"
+ #include "ohos/adapter/common/shared_library.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #include "ohos/adapter/web_entry/profile_directory_guard.h"
+ #include "ohos/adapter/device_info/device_info.h"
+ #include "ohos/adapter/web_entry/permission_constants.h"
+@@ -125,7 +126,11 @@
+       // chrome::kBadFlags and would trigger the "unsupported command line flag"
+       // infobar on every startup. Every runtime feature also declares a
+       // same-named base::Feature, so this reaches the renderer as well.
+-      "--enable-features=UseOzonePlatform,MiddleClickAutoscroll",
++      // Keep the network service in the browser, as on Android 158. A
++      // fork snapshot cannot safely reuse application IPC service handles.
++      ::ohos::phone_fork::IsPhoneForkBrowser()
++          ? "--enable-features=UseOzonePlatform,MiddleClickAutoscroll,NetworkServiceInProcess2"
++          : "--enable-features=UseOzonePlatform,MiddleClickAutoscroll",
+       // Keep the legacy tab strip on OHOS. It uses the upstream positioning
+       // delegate during tab tear-off so tabs are laid out in the new window
+       // before it is shown, matching the mature Chromium 132 behavior.
+--- a/ohos/adapter/BUILD.gn
++++ b/ohos/adapter/BUILD.gn
+@@ -106,6 +106,7 @@
+       "child_process",
+       "hilog_ndk.z",
+       "hitrace_ndk.z",
++      "native_drawing",
+       "native_window",
+       "native_window_manager",
+       "time_service_ndk"
+--- a/third_party/skia/src/ports/SkFontMgr_ohos.cpp
++++ b/third_party/skia/src/ports/SkFontMgr_ohos.cpp
+@@ -37,6 +37,7 @@
+
+ #include <native_drawing/drawing_text_font_descriptor.h>
+ #include <native_drawing/drawing_text_typography.h>
++#include "ohos/adapter/multiprocess/phone_fork_fonts.h"
+
+ #include "include/core/SkFontArguments.h"
+ #include "include/core/SkFontMgr.h"
+@@ -382,36 +383,44 @@
+ void SkFontMgr_OHOS::SystemFontLoader_OHOS::loadFonts(SkFontMgr_OHOS::Families* families) const {
+     std::unordered_set<std::string> filenameSet;
+
+-    OH_Drawing_Array* array =
+-            OH_Drawing_GetSystemFontFullNamesByType(OH_Drawing_SystemFontType::ALL);
+-    if (!array) {
+-        SkDebugf("[loadFonts] Failed to get system font full names by type.");
+-        return;
+-    }
+-
+-    size_t arraySize = OH_Drawing_GetDrawingArraySize(array);
+-    for (size_t i = 0; i < arraySize; i++) {
+-        const OH_Drawing_String* strInfo = OH_Drawing_GetSystemFontFullNameByIndex(array, i);
+-        if (!strInfo) {
+-            SkDebugf("[loadFonts] Failed to get system font full name by index, index: %d", i);
+-            continue;
+-        }
+-
+-        OH_Drawing_FontDescriptor* fontDesc =
+-                OH_Drawing_GetFontDescriptorByFullName(strInfo, OH_Drawing_SystemFontType::ALL);
+-        if (!fontDesc || !fontDesc->path) {
+-            SkDebugf("[loadFonts] Failed to get font description or path by string info, index: %d",
+-                     i);
+-            if (fontDesc) {
+-                OH_Drawing_DestroyFontDescriptor(fontDesc);
+-            }
+-            continue;
+-        }
+-
+-        filenameSet.insert(std::string(fontDesc->path));
+-        OH_Drawing_DestroyFontDescriptor(fontDesc);
+-    }
+-    OH_Drawing_DestroySystemFontFullNames(array);
++    // The phone fork service snapshots file names only. Continue to use
++    // Skia's normal stream, face and fallback handling in every process.
++    if (const char* path = ::ohos::phone_fork::FontPathAt(0)) {
++        for (size_t i = 0; path; path = ::ohos::phone_fork::FontPathAt(++i)) {
++            filenameSet.insert(path);
++        }
++    } else {
++        OH_Drawing_Array* array =
++                OH_Drawing_GetSystemFontFullNamesByType(OH_Drawing_SystemFontType::ALL);
++        if (!array) {
++            SkDebugf("[loadFonts] Failed to get system font full names by type.");
++            return;
++        }
++
++        size_t arraySize = OH_Drawing_GetDrawingArraySize(array);
++        for (size_t i = 0; i < arraySize; i++) {
++            const OH_Drawing_String* strInfo = OH_Drawing_GetSystemFontFullNameByIndex(array, i);
++            if (!strInfo) {
++                SkDebugf("[loadFonts] Failed to get system font full name by index, index: %d", i);
++                continue;
++            }
++
++            OH_Drawing_FontDescriptor* fontDesc =
++                    OH_Drawing_GetFontDescriptorByFullName(strInfo, OH_Drawing_SystemFontType::ALL);
++            if (!fontDesc || !fontDesc->path) {
++                SkDebugf("[loadFonts] Failed to get font description or path by string info, index: %d",
++                         i);
++                if (fontDesc) {
++                    OH_Drawing_DestroyFontDescriptor(fontDesc);
++                }
++                continue;
++            }
++
++            filenameSet.insert(std::string(fontDesc->path));
++            OH_Drawing_DestroyFontDescriptor(fontDesc);
++        }
++        OH_Drawing_DestroySystemFontFullNames(array);
++    }
+
+     for (std::string filename : filenameSet) {
+         std::unique_ptr<SkStreamAsset> stream = SkStream::MakeFromFile(filename.c_str());

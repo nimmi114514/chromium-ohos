@@ -1,0 +1,112 @@
+diff --git a/base/process/kill_posix.cc b/base/process/kill_posix.cc
+--- a/base/process/kill_posix.cc
++++ b/base/process/kill_posix.cc
+@@ -20,4 +20,5 @@
+ #if BUILDFLAG(IS_OHOS)
+ #include "ohos/adapter/multiprocess/child_process_manager.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #endif
+
+@@ -33,7 +34,18 @@
+   int status = 0;
+ #if BUILDFLAG(IS_OHOS)
+-  const pid_t result =
+-      ohos::adapter::multiprocess::ChildProcessManager::GetInstance()
+-          .WaitChildPid(handle, &status, can_block);
++  pid_t result;
++  if (ohos::phone_fork::IsPhoneForkBrowser()) {
++    const auto child = ohos::phone_fork::GetOhosForkChildStatus(handle);
++    if (!child || (!child->running && child->wait_status < 0)) {
++      // An untracked PID or a lost server is not a successful exit.
++      *exit_code = -1;
++      return TERMINATION_STATUS_ABNORMAL_TERMINATION;
++    }
++    result = child->running ? 0 : handle;
++    status = child->running ? 0 : child->wait_status;
++  } else {
++    result = ohos::adapter::multiprocess::ChildProcessManager::GetInstance()
++                 .WaitChildPid(handle, &status, can_block);
++  }
+   LOG(INFO) << "[ChildProcess] get termination status impl"
+             << ", can_block: " << can_block
+@@ -99,4 +111,17 @@
+ TerminationStatus GetKnownDeadTerminationStatus(ProcessHandle handle,
+                                                 int* exit_code) {
++#if BUILDFLAG(IS_OHOS)
++  if (ohos::phone_fork::IsPhoneForkBrowser()) {
++    // Only the server can verify ownership, signal and reap these children.
++    // Bound the known-dead wait as in NativeChildProcessMonitor. The server
++    // retains the raw wait status, including the original crash signal.
++    const auto killed = ohos::phone_fork::SignalOhosForkChild(handle, SIGKILL);
++    if (killed.value_or(false)) {
++      ohos::phone_fork::WaitForOhosForkChild(handle, Seconds(1).InMilliseconds(),
++                                             nullptr);
++    }
++    return GetTerminationStatusImpl(handle, false, exit_code);
++  }
++#endif
+   bool result = kill(handle, SIGKILL) == 0;
+
+@@ -158,4 +183,15 @@
+   // PlatformThread::Delegate:
+   void ThreadMain() override {
++#if BUILDFLAG(IS_OHOS)
++    if (ohos::phone_fork::IsPhoneForkBrowser()) {
++      // Never signal a raw PID after the grace period. The server reaps
++      // independently, even if this browser no longer has a process handle.
++      if (!child_process_.WaitForExitWithTimeout(wait_time_, nullptr)) {
++        ohos::phone_fork::SignalOhosForkChild(child_process_.Handle(), SIGKILL);
++      }
++      delete this;
++      return;
++    }
++#endif
+     if (!wait_time_.is_zero()) {
+       child_process_.WaitForExitWithTimeout(wait_time_, nullptr);
+diff --git a/base/process/process_posix.cc b/base/process/process_posix.cc
+--- a/base/process/process_posix.cc
++++ b/base/process/process_posix.cc
+@@ -28,4 +28,5 @@
+ #if BUILDFLAG(IS_OHOS)
+ #include "ohos/adapter/multiprocess/child_process_manager.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #endif
+
+@@ -377,4 +378,21 @@
+   const bool maybe_compromised =
+       !wait && exit_code == Process::kResultCodeKilledBadMessage;
++#if BUILDFLAG(IS_OHOS)
++  if (ohos::phone_fork::IsPhoneForkBrowser()) {
++    // A fork child belongs to the server. Fail closed for unknown PIDs, even
++    // after a disconnect, and retain immediate termination for bad messages.
++    const int signal = maybe_compromised ? SIGKILL : SIGTERM;
++    const auto sent = ohos::phone_fork::SignalOhosForkChild(process_, signal);
++    if (!sent.value_or(false)) {
++      return false;
++    }
++    if (!wait || WaitForExitWithTimeout(Seconds(60), nullptr)) {
++      return true;
++    }
++    return ohos::phone_fork::SignalOhosForkChild(process_, SIGKILL)
++               .value_or(false) &&
++           WaitForExit(nullptr);
++  }
++#endif
+   if (maybe_compromised) {
+     // Forcibly terminate the process immediately.
+@@ -460,4 +478,15 @@
+   TRACE_EVENT0("base", "Process::WaitForExitWithTimeout");
+
++#if BUILDFLAG(IS_OHOS)
++  if (ohos::phone_fork::IsPhoneForkBrowser()) {
++    // The parent is the fork server. A /proc lookup from the browser can't
++    // supply a wait status and may describe a different process by now.
++    const int64_t wait_ms =
++        timeout.is_max() ? -1 : timeout.InMillisecondsRoundedUp();
++    return ohos::phone_fork::WaitForOhosForkChild(handle, wait_ms, exit_code)
++        .value_or(false);
++  }
++#endif
++
+   const base::ProcessHandle parent_pid = base::GetParentProcessId(handle);
+   const bool exited = (parent_pid < 0);

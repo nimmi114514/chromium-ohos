@@ -1,0 +1,41 @@
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -2310,6 +2310,11 @@
+   if (!run_renderer_in_process()) {
+     memory_pressure_listener_registration_.emplace(
+         base::MemoryPressureListenerTag::kRenderProcessHostImpl, this);
++    // Registration initializes the level without notifying the listener.
++    // Synchronize it even when the new renderer starts under pressure.
++    if (::ohos::phone_fork::IsPhoneForkBrowser()) {
++      OnMemoryPressure(memory_pressure_level());
++    }
+   }
+ }
+
+@@ -2982,6 +2987,11 @@
+   // TODO(pmonette): Enable for all platforms.
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CASTOS)
+   child_process_->OnMemoryPressure(memory_pressure_level);
++#elif BUILDFLAG(IS_OHOS)
++  // The phone experiment uses Chromium's ordinary ChildProcess Mojo pipe.
++  if (::ohos::phone_fork::IsPhoneForkBrowser() && child_process_.is_bound()) {
++    child_process_->OnMemoryPressure(memory_pressure_level);
++  }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ }
+
+--- a/content/child/child_thread_impl.cc
++++ b/content/child/child_thread_impl.cc
+@@ -951,6 +951,12 @@
+   CHECK(!IsInBrowserProcess());
+   // Forward the notification to the registry of MemoryPressureListeners.
+   base::MemoryPressureListenerRegistry::NotifyMemoryPressure(level);
++  if (::ohos::phone_fork::IsOhosForkChild() &&
++      base::MemoryPressureListenerRegistry::Exists()) {
++    ::ohos::phone_fork::ReportPhonePressure(
++        level == base::MEMORY_PRESSURE_LEVEL_CRITICAL ? 3 :
++        level == base::MEMORY_PRESSURE_LEVEL_MODERATE ? 2 : 1);
++  }
+ }
+
+ }  // namespace content

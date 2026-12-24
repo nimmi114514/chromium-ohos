@@ -1,0 +1,944 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "fork_server_ohos.h"
+
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <new>
+#include <thread>
+
+#include "AbilityKit/native_child_process.h"
+#if defined(ENABLE_NATIVE_CHILD_PROCESS)
+#include <hilog/log.h>
+#endif
+
+namespace ohos::phone_fork {
+namespace {
+
+// Deliberately libc/STL-only: the single-threaded server must not initialize
+// Chromium, use its logging, start task runners, or enter the browser runtime.
+constexpr uint32_t kMagic = 0x4f464b31;
+constexpr size_t kMaxFds = 16;
+constexpr size_t kMaxParams = 64 * 1024;
+constexpr size_t kMaxChildren = 64;
+constexpr int kRpcTimeoutMs = 5000;
+enum class Operation : uint32_t { kHello, kLaunch, kStatus, kSignal, kStop };
+struct RequestHeader {
+  uint32_t magic = kMagic;
+  Operation operation = Operation::kHello;
+  uint32_t bytes = 0;
+  uint32_t fd_count = 0;
+  int32_t pid = 0;
+  int32_t signal = 0;
+  int32_t destinations[kMaxFds] = {};
+};
+struct FdList {
+  int data[kMaxFds] = {};
+  size_t count = 0;
+  void clear() { count = 0; }
+  bool empty() const { return count == 0; }
+};
+struct RawDirent64Header {
+  uint64_t d_ino;
+  int64_t d_off;
+  uint16_t d_reclen;
+  uint8_t d_type;
+} __attribute__((packed));
+static_assert(sizeof(RawDirent64Header) == 19);
+
+// One lock-free word keeps stage and detail coherent across processes. Only
+// the owning child writes; the server snapshots it before reusing the slot.
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
+struct ChildProgress {
+  std::atomic<uint64_t> value{0};
+};
+ChildProgress* child_progress = nullptr;
+std::atomic<bool> browser_started{false};
+uint64_t SnapshotProgress(const ChildProgress* progress) {
+  return progress->value.load(std::memory_order_relaxed);
+}
+void SetProgress(OhosForkChildStatus& state, uint64_t value) {
+  state.stage = static_cast<uint32_t>(value >> 32);
+  state.detail = static_cast<int32_t>(value);
+}
+struct ExitRecord {
+  int32_t pid = 0;
+  int32_t status = -1;
+  uint64_t progress = 0;
+};
+struct Reply {
+  uint32_t magic = kMagic;
+  int32_t error = 0;
+  int32_t pid = 0;
+  int32_t progress_pid = 0;
+  uint64_t progress = 0;
+  uint32_t exited_count = 0;
+  ExitRecord exited[kMaxChildren] = {};
+};
+struct ServerChild {
+  pid_t pid = 0;
+  ChildProgress* progress = nullptr;
+};
+struct Client {
+  const pid_t owner = getpid();
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool starting = false;
+  int socket = -1;
+  pid_t server = -1;
+  bool attempted = false;
+  std::map<pid_t, OhosForkChildStatus> children;
+};
+Client& GetClient() {
+  // Intentionally leaked; renderer snapshots never run browser destructors.
+  static Client* client = new Client;
+  // A renderer must never touch the browser snapshot's locked RPC mutex.
+  if (client->owner != getpid())
+    client = new Client;
+  return *client;
+}
+
+bool WaitEvents(int fd, short events, int milliseconds) {
+  auto deadline = std::chrono::steady_clock::now() +
+                  std::chrono::milliseconds(milliseconds);
+  for (;;) {
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          deadline - std::chrono::steady_clock::now())
+                          .count();
+    pollfd descriptor{fd, events, 0};
+    int result = poll(&descriptor, 1, left > 0 ? static_cast<int>(left) : 0);
+    if (result > 0) {
+      return (descriptor.revents & (events | POLLHUP)) != 0;
+    }
+    if (result == 0) {
+      errno = ETIMEDOUT;
+      return false;
+    }
+    if (errno != EINTR)
+      return false;
+  }
+}
+
+bool WaitReadable(int fd, int milliseconds) {
+  return WaitEvents(fd, POLLIN, milliseconds);
+}
+
+bool WaitWritable(int fd, int milliseconds) {
+  return WaitEvents(fd, POLLOUT, milliseconds);
+}
+
+void CloseFds(FdList& fds) {
+  for (size_t i = 0; i < fds.count; ++i)
+    close(fds.data[i]);
+  fds.clear();
+}
+
+void PruneClientChildren(std::map<pid_t, OhosForkChildStatus>& children) {
+  if (children.size() <= 128)
+    return;
+  for (auto it = children.begin();
+       it != children.end() && children.size() > 128;) {
+    if (!it->second.running)
+      it = children.erase(it);
+    else
+      ++it;
+  }
+}
+
+bool ParseNonNegativeFd(const char* name, int* out) {
+  if (!name || !name[0])
+    return false;
+  uint64_t val = 0;
+  for (size_t i = 0; name[i] != '\0'; ++i) {
+    const char c = name[i];
+    if (c < '0' || c > '9')
+      return false;
+    val = val * 10 + static_cast<uint64_t>(c - '0');
+    if (val >= INT_MAX)
+      return false;
+  }
+  *out = static_cast<int>(val);
+  return true;
+}
+
+bool IsLoaderRelroFd(int directory_fd, const char* name, int fd) {
+  // OHOS musl caches this descriptor in its inherited prelink state. Closing
+  // or renumbering it lets a later dlopen mmap an unrelated, reused FD at a
+  // RELRO offset (and can SIGBUS beyond that file's end). Keep the original
+  // descriptor, not just the existing mappings or a duplicate at another FD.
+  constexpr char kRelroTarget[] = "/memfd:relro_cache (deleted)";
+  char target[sizeof(kRelroTarget)];
+  ssize_t size = readlinkat(directory_fd, name, target, sizeof(target));
+  if (size != sizeof(kRelroTarget) - 1 ||
+      memcmp(target, kRelroTarget, sizeof(kRelroTarget) - 1) != 0)
+    return false;
+  // Phone policy can deny getattr (fstat returns EACCES) on this inherited
+  // system memfd while readlink, fcntl and mmap remain usable. Metadata access
+  // is not a liveness test. The exact procfs target identifies the cache; keep
+  // its live original descriptor even when metadata cannot be queried.
+  return fcntl(fd, F_GETFD) >= 0;
+}
+
+bool IsSystemTraceMarkerFd(int directory_fd, const char* name, int fd) {
+  // HiTrace caches its trace_marker FD in process-global state. fork inherits
+  // that cache without exec: closing the FD lets later shared-memory allocation
+  // reuse its number, so trace writes can corrupt Chromium's command buffers.
+  // Match the exact kernel nodes, never arbitrary files or application channels.
+  char target[PATH_MAX];
+  const ssize_t size = readlinkat(directory_fd, name, target, sizeof(target));
+  if (size <= 0 || size >= static_cast<ssize_t>(sizeof(target)))
+    return false;
+  constexpr const char* paths[] = {
+      "/sys/kernel/debug/tracing/trace_marker",
+      "/sys/kernel/tracing/trace_marker",
+  };
+  for (const char* path : paths) {
+    if (static_cast<size_t>(size) == strlen(path) &&
+        memcmp(target, path, static_cast<size_t>(size)) == 0)
+      return fcntl(fd, F_GETFD) >= 0;
+  }
+  return false;
+}
+
+// Close inherited application channels before the server can fork children.
+// Loader and HiTrace caches must retain their original descriptor numbers.
+// Async-signal-safe: uses raw open + SYS_getdents64 without heap allocation.
+bool CloseInheritedFds(int keep, int& minimum_received_fd) {
+  int directory_fd;
+  do {
+    directory_fd = open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  } while (directory_fd < 0 && errno == EINTR);
+  if (directory_fd < 0)
+    return false;
+
+  alignas(uint64_t) char buffer[4096];
+  for (;;) {
+    long nread;
+    do {
+      nread = syscall(SYS_getdents64, directory_fd, buffer, sizeof(buffer));
+    } while (nread < 0 && errno == EINTR);
+    if (nread < 0) {
+      close(directory_fd);
+      return false;
+    }
+    if (nread == 0)
+      break;
+    long pos = 0;
+    while (pos < nread) {
+      if (pos + static_cast<long>(sizeof(RawDirent64Header)) > nread)
+        break;
+      RawDirent64Header entry_header;
+      memcpy(&entry_header, buffer + pos, sizeof(entry_header));
+      if (entry_header.d_reclen < sizeof(RawDirent64Header) + 1 ||
+          pos + entry_header.d_reclen > nread)
+        break;
+      const char* name = buffer + pos + sizeof(RawDirent64Header);
+      if (name[0] != '.') {
+        int fd = -1;
+        if (ParseNonNegativeFd(name, &fd)) {
+          if (fd >= minimum_received_fd)
+            minimum_received_fd = fd + 1;
+          if (fd > 2 && fd != keep && fd != directory_fd &&
+              !IsLoaderRelroFd(directory_fd, name, fd) &&
+              !IsSystemTraceMarkerFd(directory_fd, name, fd))
+            close(fd);
+        }
+      }
+      pos += entry_header.d_reclen;
+    }
+  }
+  close(directory_fd);
+
+  struct rlimit fd_limit = {};
+  if (getrlimit(RLIMIT_NOFILE, &fd_limit) == 0 &&
+      fd_limit.rlim_cur != RLIM_INFINITY) {
+    const int cap =
+        fd_limit.rlim_cur > 64 ? static_cast<int>(fd_limit.rlim_cur - 32) : 3;
+    if (minimum_received_fd > cap)
+      minimum_received_fd = cap;
+  }
+  return true;
+}
+
+bool ParkReceivedFds(FdList& fds, int minimum_fd) {
+  // Avoid descriptors cached by inherited libraries. On the phone, low-number
+  // SCM_RIGHTS channels closed before the child entry; parking fixes that.
+  // Stay above both the inherited high-water mark and a conservative floor.
+  for (size_t i = 0; i < fds.count; ++i) {
+    int parked;
+    do {
+      parked = fcntl(fds.data[i], F_DUPFD_CLOEXEC, minimum_fd);
+    } while (parked < 0 && errno == EINTR);
+    if (parked < 0)
+      return false;
+    close(fds.data[i]);
+    fds.data[i] = parked;
+  }
+  return true;
+}
+
+bool SendRequest(int socket,
+                 const RequestHeader& header,
+                 const char* params,
+                 const int* fds,
+                 size_t fd_count) {
+  iovec vectors[2] = {
+      {const_cast<RequestHeader*>(&header), sizeof(header)},
+      {const_cast<char*>(params), header.bytes},
+  };
+  alignas(cmsghdr) char control[CMSG_SPACE(kMaxFds * sizeof(int))] = {};
+  msghdr message{};
+  message.msg_iov = vectors;
+  message.msg_iovlen = header.bytes > 0 ? 2 : 1;
+  if (fd_count > 0) {
+    message.msg_control = control;
+    message.msg_controllen =
+        static_cast<socklen_t>(CMSG_SPACE(fd_count * sizeof(int)));
+    cmsghdr* cmsg = CMSG_FIRSTHDR(&message);
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    cmsg->cmsg_len = static_cast<socklen_t>(CMSG_LEN(fd_count * sizeof(int)));
+    memcpy(CMSG_DATA(cmsg), fds, fd_count * sizeof(int));
+  }
+  const ssize_t expected = static_cast<ssize_t>(sizeof(header) + header.bytes);
+  for (;;) {
+    const ssize_t sent =
+        sendmsg(socket, &message, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (sent == expected)
+      return true;
+    if (sent >= 0)
+      return false;
+    if (errno == EINTR)
+      continue;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      if (WaitWritable(socket, kRpcTimeoutMs))
+        continue;
+      return false;
+    }
+    return false;
+  }
+}
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+bool ReceiveRequest(int socket,
+                    RequestHeader& header,
+                    char* params,
+                    FdList& fds,
+                    bool* would_block) {
+  *would_block = false;
+  fds.clear();
+  iovec vectors[2] = {
+      {&header, sizeof(header)},
+      {params, kMaxParams},
+  };
+  alignas(cmsghdr) char control[CMSG_SPACE(kMaxFds * sizeof(int))] = {};
+  msghdr message{};
+  message.msg_iov = vectors;
+  message.msg_iovlen = 2;
+  message.msg_control = control;
+  message.msg_controllen = sizeof(control);
+  ssize_t received;
+  do {
+    received = recvmsg(socket, &message, MSG_CMSG_CLOEXEC | MSG_DONTWAIT);
+  } while (received < 0 && errno == EINTR);
+  if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+    *would_block = true;
+    return false;
+  }
+  if (received <= 0)
+    return false;
+  bool valid_control = true;
+  for (cmsghdr* cmsg = CMSG_FIRSTHDR(&message); cmsg;
+       cmsg = CMSG_NXTHDR(&message, cmsg)) {
+    if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
+        cmsg->cmsg_len < CMSG_LEN(0)) {
+      valid_control = false;
+      continue;
+    }
+    size_t bytes = cmsg->cmsg_len - CMSG_LEN(0);
+    if (bytes % sizeof(int))
+      valid_control = false;
+    for (size_t offset = 0; offset + sizeof(int) <= bytes;
+         offset += sizeof(int)) {
+      int fd;
+      memcpy(&fd, CMSG_DATA(cmsg) + offset, sizeof(fd));
+      if (fds.count < kMaxFds) {
+        fds.data[fds.count++] = fd;
+      } else {
+        valid_control = false;
+        close(fd);
+      }
+    }
+  }
+  return valid_control && !(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) &&
+         received >= static_cast<ssize_t>(sizeof(header)) &&
+         header.magic == kMagic && header.bytes < kMaxParams &&
+         header.fd_count <= kMaxFds && fds.count == header.fd_count &&
+         received == static_cast<ssize_t>(sizeof(header) + header.bytes);
+}
+
+#pragma GCC diagnostic pop
+
+bool SendReply(int socket, const Reply& reply) {
+  for (;;) {
+    const ssize_t sent =
+        send(socket, &reply, sizeof(reply), MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (sent == sizeof(reply))
+      return true;
+    if (sent >= 0)
+      return false;
+    if (errno == EINTR)
+      continue;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      if (WaitWritable(socket, kRpcTimeoutMs))
+        continue;
+      return false;
+    }
+    return false;
+  }
+}
+
+void ReapServerChildren(std::array<ServerChild, kMaxChildren>& children,
+                        Reply& reply) {
+  for (auto& child : children) {
+    if (child.pid <= 0 || reply.exited_count >= kMaxChildren)
+      continue;
+    int status = -1;
+    pid_t result;
+    do {
+      result = waitpid(child.pid, &status, WNOHANG);
+    } while (result < 0 && errno == EINTR);
+    if (result == child.pid || (result < 0 && errno == ECHILD)) {
+      // Keep a record until a reply transfers it to the browser. At most
+      // kMaxChildren records, because these slots are reused only after send.
+      reply.exited[reply.exited_count++] = {child.pid,
+                                            result > 0 ? status : -1,
+                                            SnapshotProgress(child.progress)};
+      child.pid = 0;
+    }
+  }
+}
+
+bool BindLifetime(pid_t parent) {
+  // Check PPID after prctl to close the parent-died-before-registration race.
+  return prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == parent;
+}
+
+void ResetSignals() {
+  // Reset process lifecycle signals, but leave libc/runtime private signals
+  // alone: this is a fork snapshot of loaded system libraries, not an exec.
+  struct sigaction action = {};
+  action.sa_handler = SIG_DFL;
+  sigemptyset(&action.sa_mask);
+  for (int signal : {SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGPIPE, SIGABRT})
+    sigaction(signal, &action, nullptr);
+  sigset_t empty;
+  sigemptyset(&empty);
+  sigprocmask(SIG_SETMASK, &empty, nullptr);
+}
+
+[[noreturn]] void RunChild(int control,
+                           pid_t server,
+                           const char* library,
+                           const RequestHeader& header,
+                           char* params,
+                           const FdList& fds,
+                           ChildProgress* progress) {
+  child_progress = progress;
+  ReportOhosForkStage(OhosForkStage::kForked);
+  close(control);
+  if (!BindLifetime(server))
+    _exit(77);
+  ResetSignals();
+  // Refresh process-local state before the entry can start multiple threads.
+  GetClient();
+  prctl(PR_SET_NAME, "ohos-fork-child", 0, 0, 0);
+  std::array<NativeChildProcess_Fd, kMaxFds> nodes{};
+  char names[kMaxFds][16] = {};
+  for (size_t i = 0; i < fds.count; ++i) {
+    snprintf(names[i], sizeof(names[i]), "%d", header.destinations[i]);
+    nodes[i].fdName = names[i];
+    nodes[i].fd = fds.data[i];
+    nodes[i].next = i + 1 < fds.count ? &nodes[i + 1] : nullptr;
+  }
+  params[header.bytes] = '\0';
+  NativeChildProcess_Args args{params, {fds.empty() ? nullptr : nodes.data()}};
+  prctl(PR_SET_NAME, "ohos-fork-load", 0, 0, 0);
+  ReportOhosForkStage(OhosForkStage::kLoading);
+  void* handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+  using Entry = void (*)(NativeChildProcess_Args);
+  auto entry =
+      handle ? reinterpret_cast<Entry>(dlsym(handle, "ChildMain"))
+             : nullptr;
+  if (!entry)
+    _exit(78);
+  prctl(PR_SET_NAME, "ohos-fork-entry", 0, 0, 0);
+  ReportOhosForkStage(OhosForkStage::kEntry);
+  entry(args);
+  ReportOhosForkStage(OhosForkStage::kReturned);
+  _exit(0);
+}
+
+[[noreturn]] void ServerLoop(int socket, pid_t browser, const char* library) {
+  ResetSignals();
+  int minimum_received_fd = 256;
+  if (!BindLifetime(browser) || !CloseInheritedFds(socket, minimum_received_fd))
+    _exit(79);
+  prctl(PR_SET_NAME, "ohos-fork-server", 0, 0, 0);
+  void* shared = mmap(nullptr, sizeof(ChildProgress) * kMaxChildren,
+                      PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (shared == MAP_FAILED)
+    _exit(79);
+  auto* progress = static_cast<ChildProgress*>(shared);
+  std::array<ServerChild, kMaxChildren> children{};
+  for (size_t i = 0; i < children.size(); ++i) {
+    new (&progress[i]) ChildProgress;
+    children[i].progress = &progress[i];
+  }
+  Reply pending;
+  if (!SendReply(socket, pending))
+    _exit(79);
+  static char params_buffer[kMaxParams] = {};
+  for (;;) {
+    // Reap even while the browser is idle; preserve exact statuses for its
+    // next RPC. No application-global SIGCHLD handler or waitpid(-1).
+    ReapServerChildren(children, pending);
+    if (!WaitReadable(socket, 100)) {
+      if (errno == ETIMEDOUT || errno == EINTR)
+        continue;
+      break;
+    }
+    RequestHeader header;
+    FdList fds;
+    bool would_block = false;
+    if (!ReceiveRequest(socket, header, params_buffer, fds, &would_block)) {
+      CloseFds(fds);
+      if (would_block)
+        continue;
+      break;
+    }
+    // Reap any children that exited during WaitReadable before processing RPCs
+    // or filling slots.
+    ReapServerChildren(children, pending);
+    Reply reply = pending;
+    bool stop = false;
+    if (header.operation == Operation::kLaunch) {
+      auto* slot = static_cast<ServerChild*>(nullptr);
+      for (auto& child : children)
+        if (!child.pid) {
+          slot = &child;
+          break;
+        }
+      if (!ParkReceivedFds(fds, minimum_received_fd)) {
+        // The normal cleanup below closes both parked and remaining FDs.
+        reply.error = errno;
+      } else if (!slot || !header.bytes) {
+        reply.error = slot ? EINVAL : EAGAIN;
+      } else {
+        slot->progress->value.store(0, std::memory_order_relaxed);
+        pid_t server = getpid();
+        pid_t child = fork();
+        if (!child)
+          RunChild(socket, server, library, header, params_buffer, fds,
+                   slot->progress);
+        if (child < 0)
+          reply.error = errno;
+        else {
+          slot->pid = child;
+          reply.pid = child;
+        }
+      }
+    } else if (header.operation == Operation::kSignal) {
+      bool owned = false;
+      for (const auto& child : children)
+        owned |= child.pid > 0 && child.pid == header.pid;
+      if (!owned)
+        reply.error = ESRCH;
+      else if (header.signal != SIGKILL && header.signal != SIGTERM)
+        reply.error = EINVAL;
+      else if (kill(header.pid, header.signal))
+        reply.error = errno;
+    } else if (header.operation == Operation::kStop) {
+      stop = true;
+    } else if (header.operation != Operation::kStatus) {
+      reply.error = EINVAL;
+    }
+    if (header.operation == Operation::kStatus) {
+      for (const auto& child : children) {
+        if (child.pid > 0 && child.pid == header.pid) {
+          reply.progress_pid = child.pid;
+          reply.progress = SnapshotProgress(child.progress);
+          break;
+        }
+      }
+    }
+    CloseFds(fds);
+    if (!SendReply(socket, reply))
+      break;
+    pending = Reply{};
+    if (stop)
+      break;
+  }
+  // EOF means the browser closed the private channel. No child may survive
+  // normal shutdown. Unexpected server death is covered by PDEATHSIG.
+  for (const auto& child : children)
+    if (child.pid > 0)
+      kill(child.pid, SIGKILL);
+  for (const auto& child : children)
+    if (child.pid > 0) {
+      while (waitpid(child.pid, nullptr, 0) < 0 && errno == EINTR) {
+      }
+    }
+  close(socket);
+  _exit(0);
+}
+
+void LoseServer(Client& client) {
+  if (client.socket >= 0)
+    close(client.socket);
+  client.socket = -1;
+  if (client.server > 0) {
+    pid_t owned;
+    do {
+      owned = waitpid(client.server, nullptr, WNOHANG);
+    } while (owned < 0 && errno == EINTR);
+    if (owned == 0)
+      kill(client.server, SIGKILL);
+    // Only our direct server child. Renderers die through PDEATHSIG.
+    while (waitpid(client.server, nullptr, 0) < 0 && errno == EINTR) {
+    }
+    client.server = -1;
+  }
+  for (auto& [pid, state] : client.children) {
+    if (state.running) {
+      state.running = false;
+      state.wait_status = -1;
+    }
+  }
+}
+
+bool ReadReply(Client& client, Reply& reply) {
+  if (!WaitReadable(client.socket, kRpcTimeoutMs))
+    return false;
+  ssize_t bytes;
+  do {
+    bytes = recv(client.socket, &reply, sizeof(reply), MSG_TRUNC);
+  } while (bytes < 0 && errno == EINTR);
+  if (bytes != sizeof(reply) || reply.magic != kMagic ||
+      reply.exited_count > kMaxChildren)
+    return false;
+  for (size_t i = 0; i < reply.exited_count; ++i) {
+    auto found = client.children.find(reply.exited[i].pid);
+    if (found != client.children.end()) {
+      found->second = {false, reply.exited[i].status};
+      SetProgress(found->second, reply.exited[i].progress);
+#if defined(ENABLE_NATIVE_CHILD_PROCESS)
+      OH_LOG_Print(LOG_APP, LOG_WARN, 1, "CrForkRun",
+                   "closed=1 status=%{public}d stage=%{public}u detail=%{public}d",
+                   found->second.wait_status, found->second.stage, found->second.detail);
+#endif
+    }
+  }
+  auto found = client.children.find(reply.progress_pid);
+  if (found != client.children.end() && found->second.running)
+    SetProgress(found->second, reply.progress);
+  PruneClientChildren(client.children);
+  return true;
+}
+
+bool Rpc(Client& client,
+         const RequestHeader& header,
+         const char* params,
+         const int* fds,
+         size_t fd_count,
+         Reply& reply) {
+  if (client.socket < 0) {
+    errno = EPIPE;
+    return false;
+  }
+  if (!SendRequest(client.socket, header, params, fds, fd_count) ||
+      !ReadReply(client, reply)) {
+    int error = errno ? errno : EPROTO;
+    LoseServer(client);
+    errno = error;
+    return false;
+  }
+  if (reply.error) {
+    errno = reply.error;
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+void ReportOhosForkStage(OhosForkStage stage, int detail) {
+  if (child_progress) {
+    child_progress->value.store(
+        (static_cast<uint64_t>(stage) << 32) | static_cast<uint32_t>(detail),
+        std::memory_order_relaxed);
+  }
+}
+
+void ReportPhonePressure(int detail) {
+  if (!child_progress || detail < 1 || detail > 3)
+    return;
+  const auto connected = static_cast<uint64_t>(OhosForkStage::kConnected);
+  uint64_t observed = child_progress->value.load(std::memory_order_relaxed);
+  while ((observed >> 32) == connected) {
+    if (child_progress->value.compare_exchange_weak(
+            observed, (connected << 32) | static_cast<uint32_t>(detail),
+            std::memory_order_relaxed))
+      return;
+  }
+}
+
+const char* OhosForkStageName(uint32_t stage) {
+  switch (static_cast<OhosForkStage>(stage)) {
+    case OhosForkStage::kNotStarted: return "not-started";
+    case OhosForkStage::kForked: return "forked";
+    case OhosForkStage::kLoading: return "loading";
+    case OhosForkStage::kEntry: return "entry";
+    case OhosForkStage::kNativeMain: return "native-main";
+    case OhosForkStage::kDescriptors: return "descriptors";
+    case OhosForkStage::kChromeMain: return "chrome-main";
+    case OhosForkStage::kAcceptInvitation: return "accept-invitation";
+    case OhosForkStage::kInvitationAccepted: return "invitation-accepted";
+    case OhosForkStage::kConnected: return "connected";
+    case OhosForkStage::kChannelError: return "channel-error";
+    case OhosForkStage::kConnectionTimeout: return "connection-timeout";
+    case OhosForkStage::kReturned: return "returned";
+  }
+  return "unknown";
+}
+
+bool IsPhoneForkBrowser() {
+  return browser_started.load(std::memory_order_acquire);
+}
+
+bool IsOhosForkChild() {
+  return child_progress != nullptr;
+}
+
+bool StartOhosForkServer(const std::string& child_library) {
+  Client& client = GetClient();
+  std::unique_lock<std::mutex> lock(client.mutex);
+  while (client.starting) {
+    client.cv.wait(lock);
+  }
+  if (client.socket >= 0)
+    return true;
+  if (client.attempted || child_library.empty() || child_library[0] != '/') {
+    errno = EINVAL;
+    return false;
+  }
+  client.attempted = true;
+  client.starting = true;
+  const std::string library_copy = child_library;
+  lock.unlock();
+
+  int sockets[2];
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets)) {
+    const int saved_errno = errno;
+    lock.lock();
+    client.starting = false;
+    client.cv.notify_all();
+    errno = saved_errno;
+    return false;
+  }
+  pid_t browser = getpid();
+  // Release client.mutex across fork() so the forked server never inherits a
+  // locked Client mutex if any thread contended on it.
+  pid_t server = fork();
+  if (server == 0) {
+    close(sockets[0]);
+    ServerLoop(sockets[1], browser, library_copy.c_str());
+  }
+  close(sockets[1]);
+  if (server < 0) {
+    const int saved_errno = errno;
+    close(sockets[0]);
+    lock.lock();
+    client.starting = false;
+    client.cv.notify_all();
+    errno = saved_errno;
+    return false;
+  }
+
+  lock.lock();
+  client.server = server;
+  client.socket = sockets[0];
+  Reply hello;
+  const bool ok = ReadReply(client, hello);
+  const int error = ok ? 0 : (errno ? errno : EPROTO);
+  if (!ok) {
+    LoseServer(client);
+  }
+  client.starting = false;
+  client.cv.notify_all();
+  if (!ok)
+    errno = error;
+  else
+    browser_started.store(true, std::memory_order_release);
+  return ok;
+}
+
+void StopOhosForkServer() {
+  Client& client = GetClient();
+  std::unique_lock<std::mutex> lock(client.mutex);
+  while (client.starting) {
+    client.cv.wait(lock);
+  }
+  if (client.socket < 0)
+    return;
+  RequestHeader header;
+  header.operation = Operation::kStop;
+  Reply reply;
+  Rpc(client, header, nullptr, nullptr, 0, reply);
+  // Give the server a bounded chance to reap its children on a normal stop.
+  if (client.server > 0) {
+    const auto until =
+        std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < until) {
+      pid_t result = waitpid(client.server, nullptr, WNOHANG);
+      if (result == client.server || (result < 0 && errno == ECHILD)) {
+        client.server = -1;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  LoseServer(client);
+}
+
+bool IsOhosForkServerStarted() {
+  Client& client = GetClient();
+  std::lock_guard<std::mutex> lock(client.mutex);
+  return client.socket >= 0;
+}
+
+pid_t LaunchOhosForkChild(const std::string& encoded_params,
+                          const std::vector<std::pair<int, int>>& fds) {
+  if (encoded_params.empty() || encoded_params.size() >= kMaxParams ||
+      encoded_params.find('\0') != std::string::npos || fds.size() > kMaxFds) {
+    errno = EINVAL;
+    return -1;
+  }
+  RequestHeader header;
+  header.operation = Operation::kLaunch;
+  header.bytes = static_cast<uint32_t>(encoded_params.size());
+  header.fd_count = static_cast<uint32_t>(fds.size());
+  int sources[kMaxFds] = {};
+  for (size_t i = 0; i < fds.size(); ++i) {
+    if (fds[i].first < 0 || fds[i].second < 0) {
+      errno = EINVAL;
+      return -1;
+    }
+    for (size_t j = 0; j < i; ++j) {
+      if (fds[i].second == fds[j].second) {
+        errno = EINVAL;
+        return -1;
+      }
+    }
+    sources[i] = fds[i].first;
+    header.destinations[i] = fds[i].second;
+  }
+  Client& client = GetClient();
+  std::lock_guard<std::mutex> lock(client.mutex);
+  Reply reply;
+  if (!Rpc(client, header, encoded_params.data(), sources, fds.size(), reply) ||
+      reply.pid <= 0)
+    return -1;
+  client.children[reply.pid] = {true, -1};
+  PruneClientChildren(client.children);
+  return reply.pid;
+}
+
+std::optional<OhosForkChildStatus> GetOhosForkChildStatus(pid_t pid) {
+  Client& client = GetClient();
+  std::lock_guard<std::mutex> lock(client.mutex);
+  auto found = client.children.find(pid);
+  if (found == client.children.end())
+    return std::nullopt;
+  if (found->second.running) {
+    RequestHeader header;
+    header.operation = Operation::kStatus;
+    header.pid = pid;
+    Reply reply;
+    Rpc(client, header, nullptr, nullptr, 0, reply);
+  }
+  return found->second;
+}
+
+std::optional<bool> SignalOhosForkChild(pid_t pid, int signal) {
+  Client& client = GetClient();
+  std::lock_guard<std::mutex> lock(client.mutex);
+  auto found = client.children.find(pid);
+  if (found == client.children.end())
+    return std::nullopt;
+  if (!found->second.running)
+    return found->second.wait_status >= 0;
+  RequestHeader header;
+  header.operation = Operation::kSignal;
+  header.pid = pid;
+  header.signal = signal;
+  Reply reply;
+  bool ok = Rpc(client, header, nullptr, nullptr, 0, reply);
+  return ok || (!found->second.running && found->second.wait_status >= 0);
+}
+
+std::optional<bool> WaitForOhosForkChild(pid_t pid,
+                                         int64_t milliseconds,
+                                         int* exit_code) {
+  const auto start = std::chrono::steady_clock::now();
+  for (;;) {
+    auto state = GetOhosForkChildStatus(pid);
+    if (!state)
+      return std::nullopt;
+    if (!state->running) {
+      if (state->wait_status < 0)
+        return false;
+      if (exit_code) {
+        *exit_code = WIFEXITED(state->wait_status)
+                         ? WEXITSTATUS(state->wait_status)
+                         : -1;
+      }
+      return true;
+    }
+    if (milliseconds >= 0 &&
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start)
+                .count() >= milliseconds)
+      return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+}
+
+}  // namespace ohos::phone_fork
