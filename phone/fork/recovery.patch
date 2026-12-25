@@ -1,0 +1,109 @@
+--- a/chrome/browser/ui/sad_tab_helper.cc
++++ b/chrome/browser/ui/sad_tab_helper.cc
+@@ -8,15 +8,53 @@
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/preloading/prefetch/no_state_prefetch/chrome_no_state_prefetch_contents_delegate.h"
+ #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
++#include "chrome/browser/signin/dice_tab_helper.h"
+ #include "chrome/browser/ui/sad_tab.h"
++#include "chrome/browser/ui/webauthn/authenticator_request_window.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "components/performance_manager/public/mojom/lifecycle.mojom.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/common/content_navigation_policy.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/navigation_handle.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #include "content/public/browser/web_contents.h"
+
+ namespace {
++
++// Match Android TabWebContentsObserver for ordinary background tabs.
++// Keep Chromium's foreground error UI and its separate eviction path.
++// A dead frame has already lost its URL, so consult the committed entry.
++bool DeferPhoneReload(content::WebContents* contents) {
++  if (!::ohos::phone_fork::IsPhoneForkBrowser() ||
++      contents->IsBeingDestroyed() ||
++      contents->GetVisibility() != content::Visibility::HIDDEN ||
++      contents->GetBrowserContext()->IsOffTheRecord()) {
++    return false;
++  }
++  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
++  auto& controller = contents->GetController();
++  const auto* entry = controller.GetLastCommittedEntry();
++  if (!tab || tab->IsActivated() || controller.GetPendingEntry() ||
++      !entry || entry->IsInitialEntry() || entry->GetHasPostData() ||
++      entry->GetPageType() != content::PAGE_TYPE_NORMAL ||
++      !entry->GetURL().SchemeIsHTTPOrHTTPS() ||
++      entry->GetURL() != entry->GetVirtualURL() ||
++      IsPhonePasskeyRecoveryTab(contents)) {
++    return false;
++  }
++  const auto* signin = DiceTabHelper::FromWebContents(contents);
++  if (signin && signin->IsChromeSigninPage()) {
++    return false;
++  }
++  // A shared renderer can die again before this tab is selected.
++  if (!controller.NeedsReload()) {
++    controller.SetNeedsReload();
++  }
++  return true;
++}
+
+ SadTabKind SadTabKindFromTerminationStatus(base::TerminationStatus status) {
+   switch (status) {
+@@ -125,6 +163,10 @@
+   }
+
+   if (SadTab::ShouldShow(status)) {
++    if (status != base::TERMINATION_STATUS_EVICTED_FOR_MEMORY &&
++        DeferPhoneReload(web_contents())) {
++      return;
++    }
+     InstallSadTab(status);
+   }
+ }
+--- a/chrome/browser/ui/ohos/execute_command_singleton.cc
++++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
+@@ -1523,12 +1523,15 @@
+       contents->GetUserAgentOverride().ua_metadata_override.has_value() &&
+       !contents->GetUserAgentOverride().ua_metadata_override->mobile);
+   SetPhoneFullscreenState(contents, contents->IsFullscreen(), state);
+-  state.Set("webDocument", contents->GetPrimaryMainFrame()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS());
++  const bool live = !contents->IsCrashed() &&
++                    contents->GetPrimaryMainFrame()->IsRenderFrameLive();
++  state.Set("webDocument", live &&
++            contents->GetPrimaryMainFrame()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS());
+   // A committed tab can continue while subresources are still loading.
+   // Never offer a pending address, a restored placeholder or a recovery tab.
+   const GURL& committed = contents->GetLastCommittedURL();
+   state.Set("continuableDocument",
+-            committed.SchemeIsHTTPOrHTTPS() && committed == contents->GetVisibleURL() &&
++            live && committed.SchemeIsHTTPOrHTTPS() && committed == contents->GetVisibleURL() &&
+             !committed.has_username() && !committed.has_password() &&
+             !contents->GetBrowserContext()->IsOffTheRecord() &&
+             !contents->GetController().IsInitialNavigation() &&
+@@ -1541,7 +1544,7 @@
+   const bool ready = painted || contents->GetPrimaryMainFrame()->IsErrorDocument() ||
+       (!contents->IsLoading() && !contents->GetController().IsInitialNavigation() &&
+        !contents->GetController().GetLastCommittedEntry()->IsInitialEntry());
+-  state.Set("previewReady", painted);
++  state.Set("previewReady", live && painted);
+   state.Set("startupContentReady", ready);
+   state.Set("restorePreviewKey", PhoneRestorePreviewKey(contents, ready));
+   state.Set("loading", contents->IsLoading());
+@@ -1610,6 +1613,12 @@
+       web_contents()->GetPrimaryPage().RemoveUserData(&PhoneLinkClick::kKey);
+       EndPull(false);
+     }
++  }
++
++  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
++    web_contents()->GetPrimaryPage().RemoveUserData(&PhoneLinkClick::kKey);
++    EndPull(false);
++    PublishNavigation();
+   }
+
+   void PrimaryPageChanged(content::Page&) override {

@@ -12,7 +12,15 @@
  #include "content/public/browser/security_principal.h"
  #include "content/public/browser/site_instance.h"
  #include "content/public/browser/site_isolation_mode.h"
-@@ -875,6 +880,100 @@
+@@ -703,6 +708,7 @@
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/browser/extension_web_contents_observer.h"
++#include "extensions/browser/process_manager.h"
+ #include "extensions/browser/process_map.h"
+ #include "extensions/browser/script_injection_tracker.h"
+ #include "extensions/common/constants.h"
+@@ -875,6 +881,114 @@
 
  namespace {
 
@@ -28,7 +36,7 @@
 +  (late ? g_phone_late_sample_pending : g_phone_sample_pending) = false;
 +  int live = 0, spare = 0, worker = 0, visible = 0, empty = 0;
 +  int blank = 0, web = 0, ui = 0, extension = 0, child = 0, cached = 0;
-+  int primary = 0, component = 0, extension_worker = 0;
++  int primary = 0, component = 0, extension_worker = 0, kept_alive = 0;
 +  for (auto it = RenderProcessHost::AllHostsIterator(); !it.IsAtEnd();
 +       it.Advance()) {
 +    auto* host = it.GetCurrentValue();
@@ -58,6 +66,19 @@
 +      if (const auto* ext = map->GetEnabledExtensionByProcessID(host->GetID())) {
 +        ++extension;
 +        extension_worker += has_worker;
++        // Count live hosts with at least one recorded keepalive. This does
++        // not include every source of work, nor imply other hosts are idle.
++        if (has_worker) {
++          if (auto* manager = extensions::ProcessManager::Get(context)) {
++            for (const auto& record :
++                 manager->GetServiceWorkerKeepaliveDataForRecords(ext->id())) {
++              if (record.worker_id.render_process_id == host->GetID()) {
++                ++kept_alive;
++                break;
++              }
++            }
++          }
++        }
 +        component += extensions::Manifest::IsComponentLocation(ext->location());
 +      }
 +    }
@@ -89,10 +110,11 @@
 +               "empty=%{public}d blank=%{public}d web=%{public}d "
 +               "ui=%{public}d ext=%{public}d child=%{public}d "
 +               "cached=%{public}d primary=%{public}d "
-+               "component=%{public}d extworker=%{public}d",
++               "component=%{public}d extworker=%{public}d held=%{public}d",
 +               static_cast<unsigned>(RenderProcessHost::GetMaxRendererProcessCount()),
 +               late, live, spare, worker, visible, empty, blank, web, ui,
-+               extension, child, cached, primary, component, extension_worker);
++               extension, child, cached, primary, component, extension_worker,
++               kept_alive);
 +}
 +
 +void SchedulePhoneHostSamples() {
@@ -113,7 +135,7 @@
  const char kAIManagerUserDataKey[] = "ai_manager";
 
  #if BUILDFLAG(IS_MAC)
-@@ -1880,6 +1979,7 @@
+@@ -1880,6 +1994,7 @@
 
  void ChromeContentBrowserClient::RenderProcessWillLaunch(
      content::RenderProcessHost* host) {
@@ -160,3 +182,30 @@
    // It is important to call PrepareForFutureRequests *after* potentially
    // creating a process a few statements earlier - doing this avoids violating
    // the process limit.
+--- a/content/browser/renderer_host/spare_render_process_host_manager_impl.cc
++++ b/content/browser/renderer_host/spare_render_process_host_manager_impl.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "content/browser/renderer_host/spare_render_process_host_manager_impl.h"
++
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+
+ #include <algorithm>
+ #include <optional>
+@@ -400,6 +402,15 @@
+
+ void SpareRenderProcessHostManagerImpl::StartDestroyTimer(
+     std::optional<base::TimeDelta> timeout) {
++  // Keep the usual fast path for the next navigation, but avoid retaining
++  // an unused desktop spare indefinitely in a phone browser. The existing
++  // spare manager removes adopted processes before a timeout can fire.
++  if (!timeout && ::ohos::phone_fork::IsPhoneForkBrowser()) {
++    const int seconds = features::kAndroidSpareRendererTimeoutSeconds.Get();
++    if (seconds > 0) {
++      timeout = base::Seconds(seconds);
++    }
++  }
+   if (!timeout) {
+     return;
+   }

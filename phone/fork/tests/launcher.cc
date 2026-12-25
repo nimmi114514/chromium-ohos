@@ -2,7 +2,9 @@
 #include "../fork_server_ohos.h"
 
 #include <cassert>
+#include <cerrno>
 #include <csignal>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -28,6 +30,13 @@ int main(int argc, char** argv) {
     auto live = api::GetOhosForkChildStatus(child);
     assert(live && live->running && live->detail == 3);
     assert(live->stage == static_cast<unsigned>(api::OhosForkStage::kConnected));
+    // Reject just this launch. A bad source for SCM_RIGHTS must not tear
+    // down the control channel or the already connected child.
+    const int stale = fcntl(fds[0], F_DUPFD_CLOEXEC, 32);
+    assert(stale >= 0 && close(stale) == 0);
+    assert(api::LaunchOhosForkChild("probe#1", {{stale, 8}}) < 0);
+    assert(errno == EBADF);
+    assert(api::IsOhosForkServerStarted());
     assert(!api::WaitForOhosForkChild(child, 0, nullptr).value());
     if (i % 2)
       assert(api::SignalOhosForkChild(child, SIGTERM).value());
@@ -48,6 +57,40 @@ int main(int argc, char** argv) {
       assert(state->detail == 17);
       assert(result == 23 && WIFEXITED(state->wait_status));
     }
+  }
+
+  // There must be no zombies while the browser is idle, even if more than
+  // one child exits before the server wakes. Don't poll the RPC channel
+  // until after the kernel has discarded all three process entries.
+  struct Probe {
+    pid_t pid;
+    int socket;
+  };
+  Probe burst[3];
+  for (auto& probe : burst) {
+    int fds[2];
+    assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds) == 0);
+    probe.socket = fds[0];
+    probe.pid = api::LaunchOhosForkChild("probe#1", {{fds[1], 8}});
+    close(fds[1]);
+    pid_t peer = -1;
+    assert(probe.pid > 0);
+    assert(recv(probe.socket, &peer, sizeof(peer), 0) == sizeof(peer));
+    assert(peer == probe.pid);
+  }
+  for (const auto& probe : burst) {
+    assert(send(probe.socket, "x", 1, MSG_NOSIGNAL) == 1);
+    close(probe.socket);
+  }
+  for (const auto& probe : burst) {
+    for (int i = 0; i < 200 && kill(probe.pid, 0) == 0; ++i)
+      usleep(10000);
+    assert(kill(probe.pid, 0) == -1 && errno == ESRCH);
+  }
+  for (const auto& probe : burst) {
+    int result = 0;
+    assert(api::WaitForOhosForkChild(probe.pid, 0, &result).value());
+    assert(result == 23);
   }
   api::StopOhosForkServer();
   assert(!api::IsOhosForkServerStarted());

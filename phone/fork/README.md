@@ -12,8 +12,8 @@ NativeChildProcess path remains separate.
 
 ## Build and tests
 
-On the phone overlay, apply `adapter.patch`, `lifecycle.patch`, `renderer.patch` and
-`pressure.patch` in that order after
+On the phone overlay, apply `adapter.patch`, `lifecycle.patch`, `renderer.patch`,
+`pressure.patch` and `recovery.patch` in that order after
 the HAP repository's phone UI and this repository's media patches.
 Copy the top-level C++ sources and headers into
 `ohos/adapter/multiprocess/`. The HAP repository's
@@ -31,8 +31,16 @@ libraries will be safe after fork.
 Run `bash phone/fork/tests/host.sh` from the port root with the prepared
 source tree on Linux. It checks descriptor transfer, child identity,
 ordinary exits, signal exits, polling, rejection of unrelated PIDs and
-one-shot shutdown. It also checks pressure acknowledgements and preservation
-of terminal error details. It does not start Chromium or call phone services.
+one-shot shutdown. It also checks pressure acknowledgements, preservation
+of terminal errors, invalid descriptor handling, the child's signal mask
+and reaping a burst of exits while the browser is idle. It does not start
+Chromium or call phone services.
+
+Only the server blocks SIGCHLD. It waits for a message or a child exit with
+`ppoll` and reaps its own children. The browser does not install a handler.
+A rejected descriptor list on a local launch can leave the control channel
+usable. A lost reply still invalidates the channel because the server may
+have started the child already.
 
 The 70 RS experiment keeps NetworkService in the browser via Chromium
 158's Android default, NetworkServiceInProcess2. The adapter snapshots
@@ -48,11 +56,27 @@ launch requests. Each interval has at most one pending sample. Counts are
 per live renderer, except `primary` which counts primary main frames.
 Categories can overlap. For example, `extworker` is the intersection of
 extension processes and running service worker processes. `component`
-counts extensions in component locations. No extension names, identifiers,
+counts extensions in component locations. `held` counts extension worker
+hosts with a recorded keepalive for that process. A zero count does not
+guarantee the worker has no other pending work. No extension names, identifiers,
 site keys or URLs are emitted. `CrForkReuse` reports cumulative non-worker
 allocations made through GetProcessHostForSiteInstance. An unassigned
 allocation can later host a committed page. Assignment counts do not
 measure the number of live processes.
+
+The experimental browser gives an otherwise unlimited spare renderer the
+upstream Android spare timeout (60 seconds by default). The existing
+spare manager handles adoption and removal. The timeout cannot discard
+a live tab and does not change extension worker lifetimes.
+
+After a main renderer failure, a hidden, inactive regular HTTP(S) tab can
+request a reload on activation, as in Android TabWebContentsObserver.
+The guard excludes pending navigations, POST entries, error documents,
+virtual URLs, sign-in and passkey recovery tabs. Foreground errors retain
+Chromium's reload UI. Memory eviction keeps its existing discard policy.
+The phone shell clears the old document's gesture and continuation state.
+See the HAP repository's `phone/experiments/phone_fork/bench` for the
+loopback controls and validation procedure.
 
 The OHOS browser already samples available physical memory. Upstream 158
 only forwards RenderProcessHost pressure callbacks on Android and CastOS.

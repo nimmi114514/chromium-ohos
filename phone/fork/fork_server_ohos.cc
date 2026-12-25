@@ -332,8 +332,10 @@ bool SendRequest(int socket,
         sendmsg(socket, &message, MSG_NOSIGNAL | MSG_DONTWAIT);
     if (sent == expected)
       return true;
-    if (sent >= 0)
+    if (sent >= 0) {
+      errno = EPROTO;
       return false;
+    }
     if (errno == EINTR)
       continue;
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -511,6 +513,19 @@ void ResetSignals() {
   int minimum_received_fd = 256;
   if (!BindLifetime(browser) || !CloseInheritedFds(socket, minimum_received_fd))
     _exit(79);
+  // This server is single-threaded. Keep SIGCHLD blocked except during
+  // ppoll so an exit between waitpid and sleep cannot be lost. RunChild
+  // restores default dispositions and unblocks signals before ChildMain.
+  sigset_t child_signal, wait_mask;
+  sigemptyset(&child_signal);
+  sigaddset(&child_signal, SIGCHLD);
+  struct sigaction wake = {};
+  wake.sa_handler = [](int) {};
+  wake.sa_flags = SA_NOCLDSTOP;
+  sigemptyset(&wake.sa_mask);
+  if (sigprocmask(SIG_BLOCK, &child_signal, &wait_mask) != 0 ||
+      sigaction(SIGCHLD, &wake, nullptr) != 0)
+    _exit(79);
   prctl(PR_SET_NAME, "ohos-fork-server", 0, 0, 0);
   void* shared = mmap(nullptr, sizeof(ChildProgress) * kMaxChildren,
                       PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -527,14 +542,17 @@ void ResetSignals() {
     _exit(79);
   static char params_buffer[kMaxParams] = {};
   for (;;) {
-    // Reap even while the browser is idle; preserve exact statuses for its
-    // next RPC. No application-global SIGCHLD handler or waitpid(-1).
-    ReapServerChildren(children, pending);
-    if (!WaitReadable(socket, 100)) {
-      if (errno == ETIMEDOUT || errno == EINTR)
-        continue;
+    // Reap on child exit even when there are no RPCs. Multiple exits may
+    // coalesce into a single signal, so always check all owned children.
+    pollfd control{socket, POLLIN, 0};
+    int ready = ppoll(&control, 1, nullptr, &wait_mask);
+    if (ready < 0 && errno != EINTR)
       break;
-    }
+    ReapServerChildren(children, pending);
+    if (ready < 0)
+      continue;
+    if (!(control.revents & POLLIN))
+      break;
     RequestHeader header;
     FdList fds;
     bool would_block = false;
@@ -544,7 +562,7 @@ void ResetSignals() {
         continue;
       break;
     }
-    // Reap any children that exited during WaitReadable before processing RPCs
+    // Reap any children that exited during ReceiveRequest before processing RPCs
     // or filling slots.
     ReapServerChildren(children, pending);
     Reply reply = pending;
@@ -683,8 +701,18 @@ bool Rpc(Client& client,
     errno = EPIPE;
     return false;
   }
-  if (!SendRequest(client.socket, header, params, fds, fd_count) ||
-      !ReadReply(client, reply)) {
+  const bool sent = SendRequest(client.socket, header, params, fds, fd_count);
+  // SOCK_SEQPACKET sends the entire launch or nothing. A rejected rights
+  // list or oversized packet has no pending reply. Keep other tabs alive.
+  if (!sent && header.operation == Operation::kLaunch) {
+    const int error = errno;
+    if (error == EMSGSIZE || error == ETOOMANYREFS ||
+        (error == EBADF && fd_count && fcntl(client.socket, F_GETFD) >= 0)) {
+      errno = error;
+      return false;
+    }
+  }
+  if (!sent || !ReadReply(client, reply)) {
     int error = errno ? errno : EPROTO;
     LoseServer(client);
     errno = error;
