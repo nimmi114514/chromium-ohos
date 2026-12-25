@@ -23,6 +23,9 @@
 namespace ohos::phone_fork {
 namespace {
 constexpr char kRequest[] = "--ohos-phone-fork";
+constexpr char kV8SizeTrial[] = "--ohos-phone-v8-optimize-for-size";
+// Set before ChromeMain builds the browser command line.
+bool optimize_for_size = false;
 constexpr size_t kMaxBytes = 65535;
 
 // Enumerating the same fonts from a forked renderer is unexpectedly slow
@@ -112,12 +115,25 @@ void LogOhosForkStatus(pid_t pid, bool renderer) {
   }
 }
 
+const char* BrowserFeatureSwitch() {
+  if (!IsPhoneForkBrowser())
+    return "--enable-features=UseOzonePlatform,MiddleClickAutoscroll";
+  // Keep NetworkService in the browser even in the V8 trial. A fork
+  // snapshot cannot safely reuse application IPC service handles.
+  return optimize_for_size
+             ? "--enable-features=UseOzonePlatform,MiddleClickAutoscroll,"
+               "NetworkServiceInProcess2,V8Flag_optimize_for_size"
+             : "--enable-features=UseOzonePlatform,MiddleClickAutoscroll,"
+               "NetworkServiceInProcess2";
+}
+
 void PrepareBrowser(std::vector<std::string>& args) {
   const auto has = [&](std::string_view flag) {
     return std::find(args.begin(), args.end(), flag) != args.end();
   };
   if (!has(kRequest))
     return;
+  const bool size_trial = std::erase(args, kV8SizeTrial) != 0;
   const bool eligible = has("--ohos-phone-ui") && has("--in-process-gpu") &&
       !has("--single-process") && !has("--ohos-phone-renderer-fallback") &&
       std::none_of(args.begin(), args.end(), [](const std::string& arg) {
@@ -128,7 +144,9 @@ void PrepareBrowser(std::vector<std::string>& args) {
     SnapshotFonts();
   Dl_info info{};
   if (eligible && dladdr(reinterpret_cast<void*>(&ChildMain), &info) &&
-      info.dli_fname && StartOhosForkServer(info.dli_fname)) {
+      info.dli_fname &&
+      StartOhosForkServer(info.dli_fname, "libchrome_main_web.so")) {
+    optimize_for_size = size_trial;
     OH_LOG_Print(LOG_APP, LOG_WARN, 1, "CrForkRun", "server=1");
     return;
   }

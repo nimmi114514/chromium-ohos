@@ -9,6 +9,7 @@
 
 namespace ohos::phone_fork {
 void PrepareBrowser(std::vector<std::string>& arguments);
+const char* BrowserFeatureSwitch();
 int LaunchBrowserChild(const std::vector<std::string>& arguments,
                        const std::vector<std::pair<int, int>>& fds);
 [[noreturn]] void RunBrowserChild(NativeChildProcess_Args args);

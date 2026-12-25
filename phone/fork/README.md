@@ -13,10 +13,11 @@ NativeChildProcess path remains separate.
 ## Build and tests
 
 On the phone overlay, apply `adapter.patch`, `lifecycle.patch`, `renderer.patch`,
-`pressure.patch` and `recovery.patch` in that order after
+`pressure.patch`, `recovery.patch` and `discard.patch` in that order after
 the HAP repository's phone UI and this repository's media patches.
 Copy the top-level C++ sources and headers into
-`ohos/adapter/multiprocess/`. The HAP repository's
+`ohos/adapter/multiprocess/` and the headers in `discard/` into
+`chrome/browser/performance_manager/policies/`. The HAP repository's
 `phone/build-engine.sh` does this only for `--experimental-phone-fork`.
 Do not apply the patches to the desktop checkout.
 
@@ -28,13 +29,58 @@ in the browser. The experiment declines an isolated-child build. It cannot
 supply an appspawn security context or guarantee process-local system
 libraries will be safe after fork.
 
+### Sharing engine relocations
+
+The experimental phone adapter starts the server before the browser creates
+its loader. The server loads the packaged `libchrome_main_web.so` once with
+the same flags as `SharedLibrary::open`. It retains the handle until exit
+and verifies the entry symbol without calling it. Children inherit relocated
+pages via copy-on-write and still use the existing child loader and entry
+point. The browser loads its own copy independently. The IPC-only probe
+does not preload the engine.
+
+This uses the relocation sharing described in Chromium's
+[Linux zygote design](https://chromium.googlesource.com/chromium/src/+/main/docs/linux/zygote.md).
+Library constructors do run. The server prunes inherited descriptors before
+and after loading and rejects startup if it cannot verify a single thread.
+The browser's existing startup deadline and pre-ChromeMain fallback apply.
+Keep V8, Profile creation and Chromium task runners out of the server.
+Sibling processes inherit the same engine mapping layout. They still share
+the application UID. This design supplies neither a Linux namespace sandbox
+nor an OHOS isolated process token. Check cold start, constructor side
+effects, FD ownership and long-running stability on each target system.
+
+### System isolation requirements
+
+Keep the separate phone probe under `phone/experiments/child_process` in
+the HAP repository as the capability check. On the test phone an isolated
+request with both setters accepted still failed at process creation. The
+phone fork path refuses requests for an isolated child.
+
+Before attempting a system-managed isolated renderer, audit
+`ohos/adapter/multiprocess/child_process_manager.cc` separately. In 158
+the general launcher can turn an isolated request into an ordinary one
+when isolation is disabled at build time. Its named configuration path
+logs a failed mode setter and proceeds to launch, and does not request a
+distinct UID. For the isolation experiment require both settings to succeed
+and verify the child identity and access boundaries before supplying
+browser capabilities. Do not infer isolation from an accepted launch.
+
+In 158 the OHOS renderer passes default `SandboxLinux::Options` to
+`Sandbox::Initialize`. The default for `engage_namespace_sandbox` is false
+and the phone service does not create a Chromium namespace sandbox.
+An extra seccomp filter and NoNewPrivs on renderer main threads give
+no evidence of a separate UID or an independent OHOS access token.
+
 Run `bash phone/fork/tests/host.sh` from the port root with the prepared
 source tree on Linux. It checks descriptor transfer, child identity,
 ordinary exits, signal exits, polling, rejection of unrelated PIDs and
 one-shot shutdown. It also checks pressure acknowledgements, preservation
 of terminal errors, invalid descriptor handling, the child's signal mask
-and reaping a burst of exits while the browser is idle. It does not start
-Chromium or call phone services.
+and reaping a burst of exits while the browser is idle. A fixture records
+the PID running its constructor, checking both server preload and independent
+child loading. Separate runs reject a missing library and a constructor
+that starts a thread. The test does not start Chromium or call phone services.
 
 Only the server blocks SIGCHLD. It waits for a message or a child exit with
 `ppoll` and reaps its own children. The browser does not install a handler.
@@ -73,7 +119,7 @@ After a main renderer failure, a hidden, inactive regular HTTP(S) tab can
 request a reload on activation, as in Android TabWebContentsObserver.
 The guard excludes pending navigations, POST entries, error documents,
 virtual URLs, sign-in and passkey recovery tabs. Foreground errors retain
-Chromium's reload UI. Memory eviction keeps its existing discard policy.
+Chromium's reload UI. Memory eviction uses the separate discard path below.
 The phone shell clears the old document's gesture and continuation state.
 See the HAP repository's `phone/experiments/phone_fork/bench` for the
 loopback controls and validation procedure.
@@ -90,3 +136,39 @@ critical respectively. Zero means no acknowledgement at sampling time.
 The server's delayed status check is a sample, not an event stream.
 The host test exercises status reporting without simulating real system
 pressure or asserting a particular amount of memory reclaimed.
+
+### V8 size trial
+
+The phone build option `--phone-v8-optimize-for-size` adds a private
+marker consumed by `PrepareBrowser`. The adapter sets a single feature
+list for ChromeMain and adds `V8Flag_optimize_for_size` only on successful
+fork server startup with that marker. Chromium 158 forwards this override
+to V8 through `gin/v8_initializer.cc` when permitted. The V8 flag limits
+the semi-space size to 1 MiB. Do not infer GC pause length from JS execution
+time. Keep the trial off for baselines and check the same workload and
+rendering process counts on each side.
+
+### Background tabs
+
+The experimental browser installs `PhoneBackgroundTabDiscard` on the
+performance manager graph. The normal urgent pressure handler stays in
+place. The extra policy yields to Memory Saver when enabled and respects
+the upstream switch disabling tab discards. It schedules a single timer
+from page events. It only attempts proactive eviction above five live
+regular HTTP(S) tabs. A tab must have spent at least 30 minutes hidden
+and on its current navigation. The oldest eligible page goes first.
+Attempts are spaced by at least 30 seconds. Active downloads defer a
+scan by five minutes. No page pointer survives a scan.
+
+Chromium checks `PROACTIVE` eligibility again at discard time. Keep its
+form, editing, audio, capture, site, notification and extension protections.
+Also check for pending closes, POST, pending navigation, beforeunload,
+sign-in, passkey recovery, related windows, media and locks. The UI reuses
+the existing tab activation and reload path. A discarded document loses
+its JS state. A renderer shared with another page may stay alive.
+
+For isolated tests, `minimum_hidden_seconds` accepts 60 to 86400.
+Values under ten minutes replace the upstream recent-visibility interval
+with the explicitly checked trial interval and enable aggregate diagnostic
+counts. Keep that override out of normal builds. Test a form and POST
+before the heavy GET page so their age alone cannot explain retention.

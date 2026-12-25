@@ -10,3 +10,6 @@ flags=(-std=c++20 -O2 -Wall -Wextra -Werror -Wno-ignored-attributes -Wno-unknown
 "$compiler" "${flags[@]}" -fPIC -shared child.cc -o "$build/fixture.so"
 "$compiler" "${flags[@]}" launcher.cc ../fork_server_ohos.cc -rdynamic -pthread -ldl -o "$build/launcher"
 timeout 15 "$build/launcher" "$build/fixture.so"
+TEST_PRELOAD=1 timeout 15 "$build/launcher" "$build/fixture.so"
+TEST_THREADED_DSO=1 timeout 15 "$build/launcher" "$build/fixture.so"
+TEST_MISSING_DSO=1 timeout 15 "$build/launcher" "$build/fixture.so"

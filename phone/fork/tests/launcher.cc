@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -13,7 +14,14 @@ namespace api = ohos::phone_fork;
 
 int main(int argc, char** argv) {
   assert(argc == 2 && !api::IsPhoneForkBrowser());
-  assert(api::StartOhosForkServer(argv[1]));
+  if (std::getenv("TEST_THREADED_DSO") || std::getenv("TEST_MISSING_DSO")) {
+    const char* library = std::getenv("TEST_MISSING_DSO") ? "/missing.so" : argv[1];
+    assert(!api::StartOhosForkServer(argv[1], library));
+    assert(!api::IsOhosForkServerStarted() && !api::IsPhoneForkBrowser());
+    assert(!api::StartOhosForkServer(argv[1]));
+    return 0;
+  }
+  assert(api::StartOhosForkServer(argv[1], std::getenv("TEST_PRELOAD") ? argv[1] : nullptr));
   assert(api::IsPhoneForkBrowser() && !api::IsOhosForkChild());
   assert(!api::SignalOhosForkChild(getpid(), SIGTERM).has_value());
   assert(!api::WaitForOhosForkChild(getpid(), 0, nullptr).has_value());

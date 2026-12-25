@@ -4,6 +4,7 @@
 
 #include "fork_server_ohos.h"
 
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -508,10 +509,42 @@ void ResetSignals() {
   _exit(0);
 }
 
-[[noreturn]] void ServerLoop(int socket, pid_t browser, const char* library) {
+// Keep one reference until _exit. The standard child loader will dlopen the
+// same DSO again, inheriting its relocated pages by copy-on-write. Match
+// SharedLibrary::open's flags. Never construct a loader, V8 or a Profile here.
+bool PreloadEngine(const char* engine_library) {
+  void* engine = dlopen(engine_library, RTLD_NOW | RTLD_GLOBAL);
+  if (!engine || !dlsym(engine, "ChromeMain"))
+    return false;
+
+  // DSO constructors run at dlopen. Reject a server with live worker threads
+  // before acknowledging startup, while the browser can still fall back.
+  DIR* tasks = opendir("/proc/self/task");
+  if (!tasks)
+    return false;
+  size_t count = 0;
+  errno = 0;
+  while (dirent* entry = readdir(tasks)) {
+    if (entry->d_name[0] != '.')
+      ++count;
+  }
+  const bool single_threaded = errno == 0 && count == 1;
+  closedir(tasks);
+  return single_threaded;
+}
+
+[[noreturn]] void ServerLoop(int socket,
+                             pid_t browser,
+                             const char* library,
+                             const char* engine_library) {
   ResetSignals();
   int minimum_received_fd = 256;
-  if (!BindLifetime(browser) || !CloseInheritedFds(socket, minimum_received_fd))
+  // Prune inherited channels before running library constructors, and prune
+  // again afterwards to avoid passing newly opened descriptors to children.
+  if (!BindLifetime(browser) ||
+      !CloseInheritedFds(socket, minimum_received_fd) ||
+      (engine_library && (!PreloadEngine(engine_library) ||
+                          !CloseInheritedFds(socket, minimum_received_fd))))
     _exit(79);
   // This server is single-threaded. Keep SIGCHLD blocked except during
   // ppoll so an exit between waitpid and sleep cannot be lost. RunChild
@@ -775,7 +808,8 @@ bool IsOhosForkChild() {
   return child_progress != nullptr;
 }
 
-bool StartOhosForkServer(const std::string& child_library) {
+bool StartOhosForkServer(const std::string& child_library,
+                         const char* engine_library) {
   Client& client = GetClient();
   std::unique_lock<std::mutex> lock(client.mutex);
   while (client.starting) {
@@ -783,7 +817,8 @@ bool StartOhosForkServer(const std::string& child_library) {
   }
   if (client.socket >= 0)
     return true;
-  if (client.attempted || child_library.empty() || child_library[0] != '/') {
+  if (client.attempted || child_library.empty() || child_library[0] != '/' ||
+      (engine_library && !*engine_library)) {
     errno = EINVAL;
     return false;
   }
@@ -807,7 +842,7 @@ bool StartOhosForkServer(const std::string& child_library) {
   pid_t server = fork();
   if (server == 0) {
     close(sockets[0]);
-    ServerLoop(sockets[1], browser, library_copy.c_str());
+    ServerLoop(sockets[1], browser, library_copy.c_str(), engine_library);
   }
   close(sockets[1]);
   if (server < 0) {

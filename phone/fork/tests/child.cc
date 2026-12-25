@@ -3,11 +3,33 @@
 
 #include <AbilityKit/native_child_process.h>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+static const pid_t loaded_by = getpid();
+
+// The test uses one fixture as both the packaged engine and the entry DSO.
+extern "C" void ChromeMain() {
+  _exit(35);
+}
+
+__attribute__((constructor)) static void StartUnexpectedThread() {
+  if (std::getenv("TEST_THREADED_DSO")) {
+    pthread_t thread;
+    if (pthread_create(&thread, nullptr, [](void*) -> void* {
+          for (;;)
+            pause();
+        }, nullptr))
+      _exit(36);
+  }
+}
+
 extern "C" void ChildMain(NativeChildProcess_Args args) {
+  if (loaded_by != (std::getenv("TEST_PRELOAD") ? getppid() : getpid()))
+    _exit(37);
   const auto* channel = args.fdList.head;
   if (!channel || channel->next || std::strcmp(channel->fdName, "8") ||
       std::strcmp(args.entryParams, "probe#1"))

@@ -245,20 +245,16 @@
 
  #include "ohos/adapter/common/logging.h"
  #include "ohos/adapter/common/shared_library.h"
-+#include "ohos/adapter/multiprocess/fork_server_ohos.h"
++#include "ohos/adapter/multiprocess/phone_fork_adapter.h"
  #include "ohos/adapter/web_entry/profile_directory_guard.h"
  #include "ohos/adapter/device_info/device_info.h"
  #include "ohos/adapter/web_entry/permission_constants.h"
-@@ -125,7 +126,11 @@
+@@ -125,7 +126,7 @@
        // chrome::kBadFlags and would trigger the "unsupported command line flag"
        // infobar on every startup. Every runtime feature also declares a
        // same-named base::Feature, so this reaches the renderer as well.
 -      "--enable-features=UseOzonePlatform,MiddleClickAutoscroll",
-+      // Keep the network service in the browser, as on Android 158. A
-+      // fork snapshot cannot safely reuse application IPC service handles.
-+      ::ohos::phone_fork::IsPhoneForkBrowser()
-+          ? "--enable-features=UseOzonePlatform,MiddleClickAutoscroll,NetworkServiceInProcess2"
-+          : "--enable-features=UseOzonePlatform,MiddleClickAutoscroll",
++      ::ohos::phone_fork::BrowserFeatureSwitch(),
        // Keep the legacy tab strip on OHOS. It uses the upstream positioning
        // delegate during tab tear-off so tabs are laid out in the new window
        // before it is shown, matching the mature Chromium 132 behavior.

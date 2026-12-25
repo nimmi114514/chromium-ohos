@@ -18,9 +18,11 @@ namespace ohos::phone_fork {
 inline constexpr char kOhosPhoneFork[] = "ohos-phone-fork";
 
 // Experimental, same-UID launcher. Start ONCE before ChromeMain/ICU/worker
-// threads are initialized. The engine is already mapped; this is not an exec
-// or a clean appspawn environment. Failure never falls back to a late fork.
-bool StartOhosForkServer(const std::string& child_library);
+// threads are initialized. Only the server preloads the packaged engine.
+// No engine code is invoked via ChromeMain until after a child is forked.
+// The standalone IPC probe has no engine. Failure never triggers a late fork.
+bool StartOhosForkServer(const std::string& child_library,
+                         const char* engine_library = nullptr);
 void StopOhosForkServer();
 bool IsOhosForkServerStarted();
 // True for the lifetime of the browser which started the service, even
