@@ -9582,10 +9582,10 @@ index 0000000000..05f646043e
 +#endif  // CHROME_BROWSER_UI_BROWSER_LIST_OBSERVER_OHOS_H_
 diff --git a/chrome/browser/ui/ohos/execute_command_singleton.cc b/chrome/browser/ui/ohos/execute_command_singleton.cc
 new file mode 100644
-index 0000000000..de1760fbd4
+index 0000000000..81edcacf75
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,252 @@
 +// Copyright (c) 2024 Huawei Device Co., Ltd. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -9611,7 +9611,9 @@ index 0000000000..de1760fbd4
 +#include "chrome/browser/ui/navigator/browser_navigator.h"
 +#include "chrome/browser/ui/ohos/browser_exit_monitor_ohos.h"
 +#include "chrome/browser/ui/startup/startup_browser_creator.h"
++#include "components/tabs/public/tab_interface.h"
 +#include "content/public/browser/browser_thread.h"
++#include "content/public/browser/web_contents.h"
 +#include "net/base/filename_util.h"
 +#include "ohos/adapter/browser/browser_adapter.h"
 +#include "ohos/adapter/file_manager/file_manager_adapter.h"
@@ -9625,6 +9627,26 @@ index 0000000000..de1760fbd4
 +using namespace ohos::adapter;
 +
 +namespace {
++BrowserWindowInterface* FindWindowForWidget(const std::string& id) {
++  unsigned int widget = 0;
++  if (!base::StringToUint(id, &widget) || !widget) {
++    return nullptr;
++  }
++  BrowserWindowInterface* target = nullptr;
++  GlobalBrowserCollection::GetInstance()->ForEach(
++      [&](BrowserWindowInterface* item) {
++        auto* window = item->GetWindow();
++        auto* native = window ? window->GetNativeWindow() : nullptr;
++        auto* host = native ? native->GetHost() : nullptr;
++        if (host && host->GetAcceleratedWidget() == widget) {
++          target = item;
++          return false;
++        }
++        return true;
++      });
++  return target;
++}
++
 +void ProcessSingletonNotificationCallbackImpl(
 +    base::CommandLine command_line,
 +    const base::FilePath& current_directory) {
@@ -9709,28 +9731,37 @@ index 0000000000..de1760fbd4
 +      }
 +
 +      switch (param.type) {
++        case CommandType::kScrollToTop: {
++          // ArkUI sends the window ID. The phone also knows the tab handle
++          // and can reject a tab switch while the UI task was queued.
++          const auto split = param.user_data.find('/');
++          auto* target = FindWindowForWidget(param.user_data.substr(0, split));
++          if (!target || !target->GetWindow()->IsActive()) {
++            break;
++          }
++          auto* tab = target->GetActiveTabInterface();
++          if (!tab || !tab->IsVisible() ||
++              (split != std::string::npos &&
++               param.user_data.substr(split + 1) !=
++                   base::NumberToString(tab->GetHandle().raw_value()))) {
++            break;
++          }
++          auto* contents = tab->GetContents();
++          if (contents && !contents->IsFullscreen()) {
++            contents->ScrollToTopOfDocument();
++            result->ret_code = 0;
++          }
++          break;
++        }
 +        case CommandType::kOpenURL: {
 +          // The phone overlay handles its own kOpenURL commands above.
 +          // Route a desktop continuation to the receiving ability's window.
-+          unsigned int widget = 0;
 +          const GURL url(param.url);
-+          if (!base::StringToUint(param.user_data, &widget) || !widget ||
-+              !url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
++          if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
 +              url.has_username() || url.has_password()) {
 +            break;
 +          }
-+          BrowserWindowInterface* target = nullptr;
-+          GlobalBrowserCollection::GetInstance()->ForEach(
-+              [&](BrowserWindowInterface* item) {
-+                auto* window = item->GetWindow();
-+                auto* native = window ? window->GetNativeWindow() : nullptr;
-+                auto* host = native ? native->GetHost() : nullptr;
-+                if (host && host->GetAcceleratedWidget() == widget) {
-+                  target = item;
-+                  return false;
-+                }
-+                return true;
-+              });
++          auto* target = FindWindowForWidget(param.user_data);
 +          if (!target) {
 +            break;
 +          }

@@ -2734,10 +2734,10 @@ index 0000000000..c31fa543c6
 +}  // namespace ohos::adapter
 diff --git a/ohos/adapter/browser/browser_adapter.h b/ohos/adapter/browser/browser_adapter.h
 new file mode 100644
-index 0000000000..18c5ad7c77
+index 0000000000..f6201054c5
 --- /dev/null
 +++ b/ohos/adapter/browser/browser_adapter.h
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,131 @@
 +/*
 + * Copyright (c) 2023-2025 Haitai FangYuan Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -2790,7 +2790,8 @@ index 0000000000..18c5ad7c77
 +  kGetNextWidgetId,
 +  kGetLastActiveWidget,
 +  kOpenURL,
-+  kAppExit
++  kAppExit,
++  kScrollToTop,
 +};
 +
 +enum class BrowserCloseResponse {
@@ -2821,7 +2822,7 @@ index 0000000000..18c5ad7c77
 +  // Tells the browser load Specify urls.
 +  std::string url;
 +  // Tells the browser whether to create new window.
-+  bool force_open;
++  bool force_open = false;
 +  // user custom data.
 +  std::string user_data;
 +  // Specifies that it is a synchronous call
