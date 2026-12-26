@@ -48,12 +48,12 @@
     {
       "name": "0009-ohos-chrome-platform.patch",
       "files": 466,
-      "sha256": "96bd5853aedd3676faa14656f42179dc68fa183846473fdb66790ad141cde5c7"
+      "sha256": "fba5432688e65c76a544ae33eca93dd9571446ec3da1d5beeda4fd76c1a0325d"
     },
     {
       "name": "0010-ohos-shared-components.patch",
       "files": 730,
-      "sha256": "14da63812fa5994d2b4e59e86b011e6b800bbe4d8bfd99673149c176e777ee86"
+      "sha256": "b29c28d215895ebe130bb8ec0e5b3dd0949c0d5d911825f2d284d4424026e955"
     }
   ]
 }

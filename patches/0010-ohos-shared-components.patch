@@ -164778,7 +164778,7 @@ index e81ef2ec02..0f28f2fe51 100644
 +}  // namespace
 +#endif
 diff --git a/services/preferences/tracked/tracked_persistent_pref_store_factory.cc b/services/preferences/tracked/tracked_persistent_pref_store_factory.cc
-index e1de1d1942..e2bae424c6 100644
+index e1de1d1942..327f26d096 100644
 --- a/services/preferences/tracked/tracked_persistent_pref_store_factory.cc
 +++ b/services/preferences/tracked/tracked_persistent_pref_store_factory.cc
 @@ -10,6 +10,7 @@
@@ -164795,7 +164795,7 @@ index e1de1d1942..e2bae424c6 100644
            validation_delegate_ref, config->reporting_ids_count, os_crypt));
 +#if BUILDFLAG(IS_OHOS)
 +  if (os_crypt && !unprotected_configuration.empty() &&
-+      !base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-vault")) {
 +    unprotected_pref_hash_filter->PrepareBackgroundValidation(
 +        CreatePrefHashStore(*config, /*use_super_hmac=*/false,
 +                            /*use_super_encrypted_hash=*/false),

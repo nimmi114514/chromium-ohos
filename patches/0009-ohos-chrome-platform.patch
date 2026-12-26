@@ -11136,7 +11136,7 @@ index 2d36e44a69..4fe8dd2f21 100644
    if (anchor == Anchor::kCustomTabBar &&
 diff --git a/chrome/browser/ui/views/chrome_browser_main_extra_parts_views_ohos.cc b/chrome/browser/ui/views/chrome_browser_main_extra_parts_views_ohos.cc
 new file mode 100644
-index 0000000000..3027d98086
+index 0000000000..a16c56cf32
 --- /dev/null
 +++ b/chrome/browser/ui/views/chrome_browser_main_extra_parts_views_ohos.cc
 @@ -0,0 +1,383 @@
@@ -11512,7 +11512,7 @@ index 0000000000..3027d98086
 +  // one-time initialization when the thread pool opens, in parallel with GPU
 +  // and profile startup. The first actual font request still uses the same
 +  // thread-safe Skia singleton, including when the worker hasn't started yet.
-+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-vault")) {
 +    base::ThreadPool::PostTask(
 +        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
 +        base::BindOnce([] { skia::DefaultFontMgr(); }));
