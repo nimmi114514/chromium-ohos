@@ -29,6 +29,69 @@ in the browser. The experiment declines an isolated-child build. It cannot
 supply an appspawn security context or guarantee process-local system
 libraries will be safe after fork.
 
+### Known-dead child cleanup
+
+The server still owns each child and collects its raw wait status. For
+Chromium's known-dead path the browser uses a dedicated signal request.
+On a successful SIGKILL the server reaps immediately and can briefly wait
+for SIGCHLD while monitoring the control socket. It checks all owned
+children after each wakeup, including unrelated exits. The 2 ms budget
+limits this extra wait in the server. Scheduling, IPC and the browser's
+existing fallback wait can add latency. Ordinary signal and wait requests
+keep their previous behavior. Build the adapter and engine together.
+
+Run `bash phone/fork/tests/host.sh` from the port root for correctness.
+The optional `bash phone/fork/tests/bench.sh` compares 300 alternating
+pairs of ordinary and known-dead signal requests on the same server.
+It times the request through collection of the real SIGKILL status for
+a test fixture. There is no performance pass threshold. This measures
+Linux host cleanup latency only. It excludes launching a replacement
+renderer and redrawing a page on a phone.
+
+### Optional V8 layout trial
+
+The phone build flag `--phone-v8-39bit` requires `--experimental-phone-fork`.
+Apply `v8-sandbox.patch` after `discard.patch` only in that phone overlay.
+The layout follows the [Lumie 159 ARM64 patch](https://github.com/miramira8295/chromium-hmos/blob/c535d47eb0bdc8b959f4d318b2efacd88fdf04d2/patches/ohos-v8-sandbox-39bit-159.patch)
+under the same Chromium BSD terms. It sets one shared layout define for
+the ARM64 target and the cross snapshot generator. Package the external
+snapshot from that build with its matching engine. This only changes V8's
+virtual address space layout. It does not provide an isolated process UID.
+
+See [the separate strict launch experiment](isolated/README.md) for the
+native appspawn API tests. Its overlay is excluded from both phone builds.
+
+For an instrumented experiment only, apply
+[`diagnostics/v8-reservation.patch`](diagnostics/v8-reservation.patch)
+last in a disposable arm64 phone overlay. Rebuild and keep the resulting
+libraries, resources and snapshot separate. The normal build scripts never
+apply this patch. It records aggregate reservation sizes, errors, retries,
+resource limits and process roles during V8 initialization. It does not
+record addresses. Use the HAP repository's
+`phone/experiments/phone_fork/bench/v8-check.md` with an isolated test
+profile and loopback debugging. Verify that the normal build contains
+neither the test flags nor the `V8.Sandbox.OhosTrial.` prefix.
+
+### Optional background memory experiment
+
+Apply [`diagnostics/background-reclaim.patch`](diagnostics/background-reclaim.patch)
+last in a disposable phone fork overlay. It is excluded from normal builds.
+The feature is disabled by default. For an A/B trial add
+`PhoneForkBackgroundMemoryReclaim` to the existing browser feature list
+only for the experimental group. Preserve the existing entries and compare
+both groups on the same instrumented engine.
+
+When a main frame detaches in a hidden, backgrounded fork renderer, the
+prototype schedules at most one pending 10-second timer per renderer. It
+cancels on becoming visible or foregrounded. At expiry it checks both states
+again and requires a surviving main frame. It calls PartitionAlloc's
+`ReclaimFast()` once and records a `base` trace event. This can return free
+allocator pages. It does not request V8 GC, freeze a task, or reclaim a
+live worker heap. A main frame can detach for reasons other than tab discard.
+Test event latency, foreground transitions, media and active workers as well
+as PSS. Patch replay and arm64 compiler syntax checks passed. GN, linking
+and on-device effect remain unverified.
+
 ### Sharing engine relocations
 
 The experimental phone adapter starts the server before the browser creates
@@ -81,6 +144,11 @@ and reaping a burst of exits while the browser is idle. A fixture records
 the PID running its constructor, checking both server preload and independent
 child loading. Separate runs reject a missing library and a constructor
 that starts a thread. The test does not start Chromium or call phone services.
+
+The same script runs `tests/discard_rank.cc` against the standalone
+selector. It checks empty input, ties, traversal order and the preference
+window down to a microsecond. Frame ownership, lock notifications and
+actual discards require a running browser.
 
 Only the server blocks SIGCHLD. It waits for a message or a child exit with
 `ppoll` and reaps its own children. The browser does not install a handler.
@@ -137,6 +205,15 @@ The server's delayed status check is a sample, not an event stream.
 The host test exercises status reporting without simulating real system
 pressure or asserting a particular amount of memory reclaimed.
 
+For a sequence check on a test phone, use the isolated profile procedure
+in the HAP repository's `phone/experiments/phone_fork/bench/README.md`.
+Check each renderer's `MemoryPressureListenerRegistry::SetMemoryPressureLevel`
+events in the `memory_pressure` trace category. Match the levels and times
+to the simulated transitions. Blink's `MemoryPurgeManager` can also issue
+a local critical notification after a random background delay. Counting
+events alone cannot establish their source. Simulating browser notifications
+does not exercise the OHOS available-memory evaluator or the system killer.
+
 ### V8 size trial
 
 The phone build option `--phone-v8-optimize-for-size` adds a private
@@ -155,10 +232,10 @@ performance manager graph. The normal urgent pressure handler stays in
 place. The extra policy yields to Memory Saver when enabled and respects
 the upstream switch disabling tab discards. It schedules a single timer
 from page events. It only attempts proactive eviction above five live
-regular HTTP(S) tabs. A tab must have spent at least 30 minutes hidden
-and on its current navigation. The oldest eligible page goes first.
-Attempts are spaced by at least 30 seconds. Active downloads defer a
-scan by five minutes. No page pointer survives a scan.
+regular HTTP(S) tabs. By default, a tab must have spent at least 30 minutes
+hidden and on its current navigation. Each scan can discard at most one
+page. Active downloads schedule a retry in five minutes. No page pointer
+survives a scan.
 
 Chromium checks `PROACTIVE` eligibility again at discard time. Keep its
 form, editing, audio, capture, site, notification and extension protections.
@@ -167,8 +244,86 @@ sign-in, passkey recovery, related windows, media and locks. The UI reuses
 the existing tab activation and reload path. A discarded document loses
 its JS state. A renderer shared with another page may stay alive.
 
+The selector ranks only eligible pages. Age is the shorter of the time
+hidden and the time since the last navigation. The oldest page with an
+exclusive main renderer gets priority if it is at most 30 seconds younger
+than the oldest eligible page. Otherwise the oldest eligible page wins.
+Tracking both ages separately keeps this window anchored to the oldest
+page for the entire scan. Equal ages within a group keep the first match.
+
+At the first age deadline, two pages hidden a few seconds apart may
+otherwise never compete. If only shared candidates qualify, an exclusive
+page still inside the age window can defer the decision until the oldest
+eligible page reaches the minimum plus 30 seconds. The prospective page
+must pass the other checks. A premature wakeup keeps the same deadline
+while that oldest page remains eligible. The next scan starts from scratch.
+No prospective page can be discarded before it qualifies.
+
+An exclusive main renderer must host the active primary main frame, have
+no workers and have a nonempty set of frames all belonging to that page.
+Even a subframe from another page rules it out. The page can still have
+frames in other processes. This preference uses frame and worker ownership
+only. It neither estimates memory savings nor requests a process exit.
+
+If all old tabs hold locks, a scan can finish with no timer pending. When
+a hidden regular tab no longer holds any Web Lock or blocking IndexedDB
+lock, the policy schedules another scan in 30 seconds, keeping an earlier
+pending scan if present. This delay is independent of the ranking window.
+The scan checks all protections again, including locks acquired in the
+meantime. Releasing a lock never selects a specific tab for eviction.
+
+Measure the renderer PSS sum separately from the browser's PSS and check
+the actual frame placement. Chromium can keep the process count constant
+when memory falls, or reload a discarded page before its memory has been
+returned to the system. The lock checks use page-level notifications.
+
+In the fork browser, DedicatedWorker feature requests are bound to the
+creating document's existing frame observer. A nested worker resolves
+the same ancestor. If the document has gone away at bind time, no
+observer is attached. Overlapping window and dedicated worker Web Lock
+requests share Chromium's first-use and last-release notifications.
+This also feeds the freezing policy even when the extra proactive policy
+is disabled. Pending requests can extend protection. The signal is not
+an exact count of granted locks.
+
+SharedWorker and ServiceWorker keep their upstream binders. Their locks
+do not necessarily protect a client page. A worker in the main renderer
+rules out the exclusive preference but does not by itself block eviction.
+Blocking IndexedDB signals follow a separate document-based path.
+
+### Urgent discards and diagnostics
+
+OHOS uses Chromium's ten-minute recent-visibility window for urgent
+discards. In the phone fork experiment the eligibility check also protects
+a committed or pending top-level POST, an uncommitted primary main-frame
+navigation, and the mobile UI's pending-close, hub, Chrome sign-in and
+passkey recovery tabs. Renderer-initiated POST requests may still show
+GET in the pending entry. The navigation check covers that transition.
+This leaves Chromium's normal selection and its urgent pressure handler
+in place. It does not change forced discards or the separate policy for
+frozen pages with growing memory.
+
+The experimental overlay includes the three DiscardsUI Mojo binders for
+OHOS to match the existing WebUI registration. They are scoped to that
+controller. The internal debug pages setting is unchanged. A per-tab
+urgent discard from `chrome://discards` skips recent-visibility protection.
+Check discard count, document state and requests independently. This
+test cannot establish behavior under real system pressure.
+
+Within one details provider, row IDs follow live page nodes across
+refreshes. A new or replacement node receives a new ID. Actions on a
+stale row are ignored, including the auto-discardable toggle. Closing
+the Mojo pipe releases the provider and its weak references.
+
+### Short proactive trials
+
 For isolated tests, `minimum_hidden_seconds` accepts 60 to 86400.
 Values under ten minutes replace the upstream recent-visibility interval
 with the explicitly checked trial interval and enable aggregate diagnostic
 counts. Keep that override out of normal builds. Test a form and POST
 before the heavy GET page so their age alone cannot explain retention.
+In short trials, `exclusive` describes the selected main renderer and
+`preferred` indicates that the selection differs from the oldest eligible
+page. Check the subsequent `discarded` result and the page on activation
+to confirm the outcome. A short trial logs `wait_ms` when the first
+eligible shared candidate is deferred for a nearby exclusive page.

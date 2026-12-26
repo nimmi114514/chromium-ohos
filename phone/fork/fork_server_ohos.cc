@@ -49,7 +49,15 @@ constexpr size_t kMaxFds = 16;
 constexpr size_t kMaxParams = 64 * 1024;
 constexpr size_t kMaxChildren = 64;
 constexpr int kRpcTimeoutMs = 5000;
-enum class Operation : uint32_t { kHello, kLaunch, kStatus, kSignal, kStop };
+constexpr auto kKnownDeadWait = std::chrono::milliseconds(2);
+enum class Operation : uint32_t {
+  kHello,
+  kLaunch,
+  kStatus,
+  kSignal,
+  kStop,
+  kKnownDeadSignal,
+};
 struct RequestHeader {
   uint32_t magic = kMagic;
   Operation operation = Operation::kHello;
@@ -449,6 +457,33 @@ void ReapServerChildren(std::array<ServerChild, kMaxChildren>& children,
   }
 }
 
+void ReapKnownDeadChild(int socket,
+                       const sigset_t& wait_mask,
+                       std::array<ServerChild, kMaxChildren>& children,
+                       const ServerChild& target,
+                       Reply& reply) {
+  // The client holds its RPC lock. Give a just-killed child a brief chance
+  // to exit in this reply, without queuing other requests for the full
+  // known-dead timeout. SIGCHLD can also be for a different owned child.
+  const auto deadline = std::chrono::steady_clock::now() + kKnownDeadWait;
+  ReapServerChildren(children, reply);
+  while (target.pid > 0) {
+    const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        deadline - std::chrono::steady_clock::now());
+    if (remaining.count() <= 0)
+      return;
+    const timespec timeout{0, static_cast<long>(remaining.count())};
+    // No new request can arrive while the client awaits this reply. Watch
+    // for disconnect and unblock SIGCHLD atomically as in the outer loop.
+    pollfd control{socket, 0, 0};
+    const int ready = ppoll(&control, 1, &timeout, &wait_mask);
+    const bool interrupted = ready < 0 && errno == EINTR;
+    ReapServerChildren(children, reply);
+    if (!interrupted)
+      return;
+  }
+}
+
 bool BindLifetime(pid_t parent) {
   // Check PPID after prctl to close the parent-died-before-registration race.
   return prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == parent;
@@ -626,16 +661,25 @@ bool PreloadEngine(const char* engine_library) {
           reply.pid = child;
         }
       }
-    } else if (header.operation == Operation::kSignal) {
-      bool owned = false;
-      for (const auto& child : children)
-        owned |= child.pid > 0 && child.pid == header.pid;
-      if (!owned)
+    } else if (header.operation == Operation::kSignal ||
+               header.operation == Operation::kKnownDeadSignal) {
+      const ServerChild* target = nullptr;
+      for (const auto& child : children) {
+        if (child.pid > 0 && child.pid == header.pid) {
+          target = &child;
+          break;
+        }
+      }
+      const bool known_dead = header.operation == Operation::kKnownDeadSignal;
+      if (!target)
         reply.error = ESRCH;
-      else if (header.signal != SIGKILL && header.signal != SIGTERM)
+      else if (header.signal != SIGKILL &&
+               (known_dead || header.signal != SIGTERM))
         reply.error = EINVAL;
       else if (kill(header.pid, header.signal))
         reply.error = errno;
+      else if (known_dead)
+        ReapKnownDeadChild(socket, wait_mask, children, *target, reply);
     } else if (header.operation == Operation::kStop) {
       stop = true;
     } else if (header.operation != Operation::kStatus) {
@@ -960,7 +1004,9 @@ std::optional<OhosForkChildStatus> GetOhosForkChildStatus(pid_t pid) {
   return found->second;
 }
 
-std::optional<bool> SignalOhosForkChild(pid_t pid, int signal) {
+static std::optional<bool> SignalOhosForkChildImpl(pid_t pid,
+                                                  int signal,
+                                                  Operation operation) {
   Client& client = GetClient();
   std::lock_guard<std::mutex> lock(client.mutex);
   auto found = client.children.find(pid);
@@ -969,12 +1015,20 @@ std::optional<bool> SignalOhosForkChild(pid_t pid, int signal) {
   if (!found->second.running)
     return found->second.wait_status >= 0;
   RequestHeader header;
-  header.operation = Operation::kSignal;
+  header.operation = operation;
   header.pid = pid;
   header.signal = signal;
   Reply reply;
   bool ok = Rpc(client, header, nullptr, nullptr, 0, reply);
   return ok || (!found->second.running && found->second.wait_status >= 0);
+}
+
+std::optional<bool> SignalOhosForkChild(pid_t pid, int signal) {
+  return SignalOhosForkChildImpl(pid, signal, Operation::kSignal);
+}
+
+std::optional<bool> SignalOhosForkChildKnownDead(pid_t pid) {
+  return SignalOhosForkChildImpl(pid, SIGKILL, Operation::kKnownDeadSignal);
 }
 
 std::optional<bool> WaitForOhosForkChild(pid_t pid,

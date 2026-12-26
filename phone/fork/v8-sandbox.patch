@@ -1,0 +1,67 @@
+Adapted for the OHOS phone experiment from miramira8295/chromium-hmos
+c535d47, patches/ohos-v8-sandbox-39bit-159.patch (Chromium BSD, see LICENSE).
+
+--- a/v8/BUILD.gn
++++ b/v8/BUILD.gn
+@@ -1128,6 +1128,7 @@
+   "V8_31BIT_SMIS_ON_64BIT_ARCH",
+   "V8_COMPRESS_ZONES",
+   "V8_ENABLE_SANDBOX",
++  "V8_OHOS_ARM64_39_BIT_VA",
+   "V8_DEPRECATION_WARNINGS",
+   "V8_DISALLOW_JS_IN_API_INTERRUPTS_IS_CHECKED",
+   "V8_IMMINENT_DEPRECATION_WARNINGS",
+@@ -1249,6 +1250,10 @@
+ # to V8_TARGET_OS_* and V8_HAVE_TARGET_OS defines.
+ if (v8_current_cpu == "arm64") {
+   enabled_external_v8_defines += [ "V8_TARGET_ARCH_ARM64" ]
++  # The target and its cross-compiled snapshot must agree on sandbox layout.
++  if (target_os == "ohos" && v8_enable_sandbox) {
++    enabled_external_v8_defines += [ "V8_OHOS_ARM64_39_BIT_VA" ]
++  }
+ } else if (v8_current_cpu == "ppc64") {
+   enabled_external_v8_defines += [ "V8_TARGET_ARCH_PPC64" ]
+ } else if (v8_current_cpu == "mips64el") {
+--- a/v8/include/v8-internal.h
++++ b/v8/include/v8-internal.h
+@@ -223,10 +223,9 @@
+ // virtual address space for userspace. As such, limit the sandbox to 128GB (a
+ // quarter of the total available address space).
+ constexpr size_t kSandboxSizeLog2 = 37;  // 128 GB
+-#elif defined(V8_TARGET_ARCH_ARM64) && defined(V8_TARGET_OS_CHROMEOS)
+-// On ARM64 ChromeOS, kernel config is 39 bits of virtual address space for
+-// userspace, limit the sandbox to 128GB (a quarter of the total available
+-// address space).
++#elif (defined(V8_TARGET_ARCH_ARM64) && defined(V8_TARGET_OS_CHROMEOS)) || \
++    defined(V8_OHOS_ARM64_39_BIT_VA)
++// Budget a quarter of a 39-bit userspace address range for the sandbox.
+ constexpr size_t kSandboxSizeLog2 = 37;  // 128 GB
+ #elif defined(V8_TARGET_OS_IOS)
+ // On iOS, we only get 64 GB of usable virtual address space even with the
+@@ -311,8 +310,9 @@
+ #if defined(V8_TARGET_OS_ANDROID)
+ // On Android, we often won't have sufficient virtual address space available.
+ constexpr size_t kAdditionalTrailingGuardRegionSize = 0;
+-#elif defined(V8_TARGET_ARCH_ARM64) && defined(V8_TARGET_OS_CHROMEOS)
+-// On ARM64 ChromeOS, kernel configs 39 bits of virtual address space.
++#elif (defined(V8_TARGET_ARCH_ARM64) && defined(V8_TARGET_OS_CHROMEOS)) || \
++    defined(V8_OHOS_ARM64_39_BIT_VA)
++// Use typed array access masks to leave room for other mappings.
+ constexpr size_t kAdditionalTrailingGuardRegionSize = 0;
+ #elif defined(V8_TARGET_ARCH_LOONG64)
+ // Some hardwares like 2K3000 does not have sufficient virtual address space
+--- a/v8/src/sandbox/sandbox.cc
++++ b/v8/src/sandbox/sandbox.cc
+@@ -285,9 +285,9 @@
+   // configuration and there seems to be no easy way to retrieve the actual
+   // number of virtual address bits from the CPU in userspace.
+   hardware_virtual_address_bits = 40;
+-#elif defined(V8_TARGET_ARCH_ARM64) && defined(V8_TARGET_OS_CHROMEOS)
+-  // On Arm64 ChromeOS kernel is configured to have a 40-bit virtual address
+-  // space (39 bits for userspace and kernel each).
++#elif (defined(V8_TARGET_ARCH_ARM64) && defined(V8_TARGET_OS_CHROMEOS)) || \
++    defined(V8_OHOS_ARM64_39_BIT_VA)
++  // The split below leaves 39 bits for userspace, matching kSandboxSize.
+   hardware_virtual_address_bits = 40;
+ #elif defined(V8_TARGET_OS_IOS)
+   // On iOS, we only get 64 GB of userspace virtual address space even with the

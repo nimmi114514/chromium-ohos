@@ -8,18 +8,23 @@
 #include <hilog/log.h>
 
 #include <algorithm>
+#include <vector>
 
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/performance_manager/policies/cannot_discard_reason.h"
 #include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
 #include "chrome/browser/performance_manager/policies/memory_saver_mode_policy.h"
 #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
 #include "chrome/browser/performance_manager/policies/phone_tab_discard.h"
+#include "chrome/browser/performance_manager/policies/phone_tab_discard_rank.h"
 #include "components/performance_manager/public/features.h"
+#include "components/performance_manager/public/graph/frame_node.h"
 #include "components/performance_manager/public/graph/graph.h"
 #include "components/performance_manager/public/graph/page_node.h"
+#include "components/performance_manager/public/graph/process_node.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/download_manager.h"
@@ -81,10 +86,48 @@ class PhoneTabDiscardPolicy final : public GraphOwned, public PageNodeObserver {
       Schedule(kInterval);
   }
 
+  // A scan can stop when every old tab is protected. Recheck after the
+  // last lock is released, even if no navigation or visibility change follows.
+  void OnPageIsHoldingWebLockChanged(const PageNode* page) override {
+    OnLockChanged(page);
+  }
+
+  void OnPageIsHoldingBlockingIndexedDBLockChanged(
+      const PageNode* page) override {
+    OnLockChanged(page);
+  }
+
  private:
   using Reason = DiscardEligibilityPolicy::DiscardReason;
   static constexpr size_t kKeepLoaded = 5;
   static constexpr base::TimeDelta kInterval = base::Seconds(30);
+  static constexpr base::TimeDelta kPreferenceWindow = base::Seconds(30);
+
+  void OnLockChanged(const PageNode* page) {
+    if (page->GetType() == PageType::kTab && !page->IsOffTheRecord() &&
+        !page->IsVisible() && !page->IsHoldingWebLock() &&
+        !page->IsHoldingBlockingIndexedDBLock()) {
+      Schedule(kInterval);
+    }
+  }
+
+  // Count every frame in the primary renderer, including subframes from
+  // other pages. A page can also have frames in other renderers. This is a
+  // preference only and never grants permission to discard or kill a process.
+  static bool HasExclusiveMainRenderer(const PageNode* page) {
+    const auto* main = page->GetPrimaryMainFrameNode();
+    if (!main || !main->IsActive())
+      return false;
+    const auto* process = main->GetProcessNode();
+    if (!process || !process->GetWorkerNodes().empty())
+      return false;
+    const auto frames = process->GetFrameNodes();
+    for (const auto* frame : frames) {
+      if (frame->GetPageNode() != page)
+        return false;
+    }
+    return !frames.empty();
+  }
 
   // One coalesced scan. Never retain a PageNode or WebContents across tasks.
   void Schedule(base::TimeDelta delay) {
@@ -138,8 +181,7 @@ class PhoneTabDiscardPolicy final : public GraphOwned, public PageNodeObserver {
     const bool short_trial = minimum < base::Minutes(10);
     const auto now = base::TimeTicks::Now();
     auto next = base::TimeDelta::Max();
-    base::TimeDelta oldest_age;
-    const PageNode* oldest = nullptr;
+    PhoneDiscardRank<const PageNode*, base::TimeDelta> rank;
     size_t loaded = 0;
     for (const auto* page : graph->GetAllPageNodes()) {
       if (page->GetType() != PageType::kTab || page->IsOffTheRecord() ||
@@ -157,6 +199,21 @@ class PhoneTabDiscardPolicy final : public GraphOwned, public PageNodeObserver {
                                 page->GetTimeSinceLastNavigation());
       if (age < minimum) {
         next = std::min(next, minimum - age);
+        // Predict only for scheduling. Use the real visibility threshold and
+        // reject any other protection. Age may also be limited by navigation.
+        if (minimum - age <= kPreferenceWindow &&
+            SafeToReload(page, contents.get()) &&
+            HasExclusiveMainRenderer(page)) {
+          std::vector<CannotDiscardReason> reasons;
+          const auto result =
+              eligibility->CanDiscardWithCustomRecentVisibilityWindow(
+                  page, Reason::PROACTIVE, minimum, &reasons);
+          if (result == CanDiscardResult::kEligible ||
+              (result == CanDiscardResult::kProtected && reasons.size() == 1 &&
+               reasons.front() == CannotDiscardReason::kRecentlyVisible)) {
+            rank.ConsiderUpcoming(age);
+          }
+        }
         continue;
       }
       const auto since_audio = page->GetTimeSinceLastAudibleChange();
@@ -165,26 +222,38 @@ class PhoneTabDiscardPolicy final : public GraphOwned, public PageNodeObserver {
         next = std::min(next, kTabAudioProtectionTime - *since_audio);
         continue;
       }
-      if (age <= oldest_age ||
-          eligibility->CanDiscardWithCustomRecentVisibilityWindow(
+      if (eligibility->CanDiscardWithCustomRecentVisibilityWindow(
               page, Reason::PROACTIVE, minimum) !=
               CanDiscardResult::kEligible ||
           !SafeToReload(page, contents.get()))
         continue;
-      oldest = page;
-      oldest_age = age;
+      rank.Consider(page, age, HasExclusiveMainRenderer(page));
     }
+    const auto* candidate = rank.Select(kPreferenceWindow);
     if (short_trial) {
       OH_LOG_Print(LOG_APP, LOG_WARN, 1, "CrForkDiscard",
                    "live=%{public}zu eligible=%{public}d", loaded,
-                   oldest != nullptr);
+                   candidate != nullptr);
     }
     if (loaded <= kKeepLoaded)
       return;
 
-    if (oldest) {
+    if (candidate) {
+      // Anchor the deadline to the oldest *eligible* page, not to the
+      // current scan. Never retain a candidate or move the deadline forward
+      // on repeated wakeups. All protections are checked again at that time.
+      if (rank.ShouldWait(minimum, kPreferenceWindow)) {
+        const auto delay = minimum + kPreferenceWindow - rank.OldestAge();
+        if (short_trial) {
+          OH_LOG_Print(LOG_APP, LOG_WARN, 1, "CrForkDiscard",
+                       "wait_ms=%{public}lld",
+                       static_cast<long long>(delay.InMilliseconds()));
+        }
+        Schedule(delay);
+        return;
+      }
       // One regular profile on phone. Defer proactive work during downloads.
-      auto contents = oldest->GetWebContents();
+      auto contents = candidate->GetWebContents();
       if (!contents)
         return;
       auto* downloads = contents->GetBrowserContext()->GetDownloadManager();
@@ -192,8 +261,14 @@ class PhoneTabDiscardPolicy final : public GraphOwned, public PageNodeObserver {
         Schedule(base::Minutes(5));
         return;
       }
+      if (short_trial) {
+        OH_LOG_Print(LOG_APP, LOG_WARN, 1, "CrForkDiscard",
+                     "exclusive=%{public}d preferred=%{public}d",
+                     HasExclusiveMainRenderer(candidate),
+                     candidate != rank.Oldest());
+      }
       const bool discarded = helper->ImmediatelyDiscardMultiplePages(
-          {oldest}, Reason::PROACTIVE, /*ignore_recent_visibility=*/short_trial);
+          {candidate}, Reason::PROACTIVE, /*ignore_recent_visibility=*/short_trial);
       if (short_trial) {
         OH_LOG_Print(LOG_APP, LOG_WARN, 1, "CrForkDiscard",
                      "loaded=%{public}zu discarded=%{public}d", loaded,

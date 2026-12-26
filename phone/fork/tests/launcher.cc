@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
 
 namespace api = ohos::phone_fork;
 
@@ -23,8 +24,13 @@ int main(int argc, char** argv) {
   }
   assert(api::StartOhosForkServer(argv[1], std::getenv("TEST_PRELOAD") ? argv[1] : nullptr));
   assert(api::IsPhoneForkBrowser() && !api::IsOhosForkChild());
+  constexpr int kUnchangedExitCode = 42;
+  int unknown_result = kUnchangedExitCode;
+  assert(!api::GetOhosForkChildStatus(getpid()).has_value());
   assert(!api::SignalOhosForkChild(getpid(), SIGTERM).has_value());
-  assert(!api::WaitForOhosForkChild(getpid(), 0, nullptr).has_value());
+  assert(!api::SignalOhosForkChildKnownDead(getpid()).has_value());
+  assert(!api::WaitForOhosForkChild(getpid(), 0, &unknown_result).has_value());
+  assert(unknown_result == kUnchangedExitCode);
   for (int i = 0; i < 6; ++i) {
     int fds[2];
     assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds) == 0);
@@ -46,20 +52,26 @@ int main(int argc, char** argv) {
     assert(errno == EBADF);
     assert(api::IsOhosForkServerStarted());
     assert(!api::WaitForOhosForkChild(child, 0, nullptr).value());
-    if (i % 2)
+    int signal = 0;
+    if (i % 3 == 1) {
+      signal = SIGTERM;
       assert(api::SignalOhosForkChild(child, SIGTERM).value());
-    else
+    } else if (i % 3 == 2) {
+      signal = SIGKILL;
+      assert(api::SignalOhosForkChildKnownDead(child).value());
+    } else {
       assert(send(fds[0], "x", 1, MSG_NOSIGNAL) == 1);
+    }
     close(fds[0]);
     int result = 0;
     assert(api::WaitForOhosForkChild(child, 2000, &result).value());
     auto state = api::GetOhosForkChildStatus(child);
     assert(state && !state->running);
-    if (i % 2) {
+    if (signal) {
       assert(state->stage == static_cast<unsigned>(api::OhosForkStage::kConnected));
       assert(state->detail == 3);
       assert(result == -1 && WIFSIGNALED(state->wait_status));
-      assert(WTERMSIG(state->wait_status) == SIGTERM);
+      assert(WTERMSIG(state->wait_status) == signal);
     } else {
       assert(state->stage == static_cast<unsigned>(api::OhosForkStage::kChannelError));
       assert(state->detail == 17);
@@ -67,39 +79,75 @@ int main(int argc, char** argv) {
     }
   }
 
-  // There must be no zombies while the browser is idle, even if more than
-  // one child exits before the server wakes. Don't poll the RPC channel
-  // until after the kernel has discarded all three process entries.
+  // Reap bursts of exits while the browser is idle, and cross the client
+  // cache limit without assuming that the kernel allocates PIDs in order.
   struct Probe {
     pid_t pid;
     int socket;
   };
-  Probe burst[3];
-  for (auto& probe : burst) {
+  const auto launch_probe = [] {
     int fds[2];
     assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds) == 0);
-    probe.socket = fds[0];
-    probe.pid = api::LaunchOhosForkChild("probe#1", {{fds[1], 8}});
+    pid_t pid = api::LaunchOhosForkChild("probe#1", {{fds[1], 8}});
     close(fds[1]);
     pid_t peer = -1;
-    assert(probe.pid > 0);
-    assert(recv(probe.socket, &peer, sizeof(peer), 0) == sizeof(peer));
-    assert(peer == probe.pid);
+    assert(pid > 0);
+    assert(recv(fds[0], &peer, sizeof(peer), 0) == sizeof(peer));
+    assert(peer == pid);
+    return Probe{pid, fds[0]};
+  };
+  const Probe keeper = launch_probe();
+  std::vector<pid_t> exited;
+  constexpr int kBatches = 17;
+  for (int batch = 0; batch < kBatches; ++batch) {
+    Probe burst[8];
+    for (auto& probe : burst)
+      probe = launch_probe();
+    for (const auto& probe : burst) {
+      assert(send(probe.socket, "x", 1, MSG_NOSIGNAL) == 1);
+      close(probe.socket);
+    }
+    for (const auto& probe : burst) {
+      for (int i = 0; i < 200 && kill(probe.pid, 0) == 0; ++i)
+        usleep(10000);
+      assert(kill(probe.pid, 0) == -1 && errno == ESRCH);
+    }
+    for (const auto& probe : burst) {
+      int result = kUnchangedExitCode;
+      assert(api::SignalOhosForkChildKnownDead(probe.pid).value());
+      assert(api::WaitForOhosForkChild(probe.pid, 0, &result).value());
+      assert(result == 23);
+      exited.push_back(probe.pid);
+    }
   }
-  for (const auto& probe : burst) {
-    assert(send(probe.socket, "x", 1, MSG_NOSIGNAL) == 1);
-    close(probe.socket);
+  int evicted = 0;
+  for (pid_t pid : exited) {
+    int result = kUnchangedExitCode;
+    const auto waited = api::WaitForOhosForkChild(pid, 0, &result);
+    if (!waited.has_value()) {
+      ++evicted;
+      assert(!api::GetOhosForkChildStatus(pid).has_value());
+      assert(!api::SignalOhosForkChild(pid, SIGTERM).has_value());
+      assert(!api::SignalOhosForkChildKnownDead(pid).has_value());
+      assert(result == kUnchangedExitCode);
+    } else {
+      assert(*waited && result == 23);
+    }
   }
-  for (const auto& probe : burst) {
-    for (int i = 0; i < 200 && kill(probe.pid, 0) == 0; ++i)
-      usleep(10000);
-    assert(kill(probe.pid, 0) == -1 && errno == ESRCH);
-  }
-  for (const auto& probe : burst) {
-    int result = 0;
-    assert(api::WaitForOhosForkChild(probe.pid, 0, &result).value());
-    assert(result == 23);
-  }
+  assert(evicted > 0 && evicted < static_cast<int>(exited.size()));
+  int keeper_result = kUnchangedExitCode;
+  assert(!api::WaitForOhosForkChild(keeper.pid, 0, &keeper_result).value());
+  assert(keeper_result == kUnchangedExitCode);
+  const auto keeper_live = api::GetOhosForkChildStatus(keeper.pid);
+  assert(keeper_live && keeper_live->running);
+  assert(api::SignalOhosForkChild(keeper.pid, SIGTERM).value());
+  assert(api::WaitForOhosForkChild(keeper.pid, 2000, &keeper_result).value());
+  assert(keeper_result == -1);
+  const auto keeper_status = api::GetOhosForkChildStatus(keeper.pid);
+  assert(keeper_status && !keeper_status->running &&
+         WIFSIGNALED(keeper_status->wait_status) &&
+         WTERMSIG(keeper_status->wait_status) == SIGTERM);
+  close(keeper.socket);
   api::StopOhosForkServer();
   assert(!api::IsOhosForkServerStarted());
   assert(!api::StartOhosForkServer(argv[1]));

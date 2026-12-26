@@ -74,6 +74,10 @@ __attribute__((visibility("default")))
 std::optional<OhosForkChildStatus> GetOhosForkChildStatus(pid_t pid);
 __attribute__((visibility("default")))
 std::optional<bool> SignalOhosForkChild(pid_t pid, int signal);
+// Signal an owned child with SIGKILL and briefly wait for its raw status
+// to be reaped in the same RPC. An ordinary signal never waits on the server.
+__attribute__((visibility("default")))
+std::optional<bool> SignalOhosForkChildKnownDead(pid_t pid);
 // milliseconds < 0 means no deadline; a lost server returns false.
 __attribute__((visibility("default")))
 std::optional<bool> WaitForOhosForkChild(pid_t pid,

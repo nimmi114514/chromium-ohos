@@ -1,0 +1,145 @@
+diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
+index 5b93f31..d7f4a12 100644
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -400,6 +400,10 @@ target(link_target_type, "renderer") {
+     ]
+   }
+
++  if (is_ohos) {
++    deps += [ "//ohos/adapter:adapter" ]
++  }
++
+   if (is_linux || is_chromeos || is_android || is_ohos) {
+     deps += [ "//sandbox:sandbox_buildflags" ]
+   }
+diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
+index d4f3e4f..96b03bf 100644
+--- a/content/renderer/render_frame_impl.cc
++++ b/content/renderer/render_frame_impl.cc
+@@ -3964,6 +3964,14 @@ void RenderFrameImpl::FrameDetached(blink::DetachReason detach_reason) {
+     mhtml_body_loader_client_.reset();
+   }
+
++#if BUILDFLAG(IS_OHOS)
++  if (IsMainFrame()) {
++    if (auto* render_thread = RenderThreadImpl::current()) {
++      render_thread->OnMainFrameDetached();
++    }
++  }
++#endif
++
+   delete this;
+   // Object is invalid after this point.
+ }
+diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_thread_impl.cc
+index 1a0ff1d..6f43c91 100644
+--- a/content/renderer/render_thread_impl.cc
++++ b/content/renderer/render_thread_impl.cc
+@@ -225,10 +225,20 @@
+ #include "base/test/clang_profiling.h"
+ #endif
+
++#if BUILDFLAG(IS_OHOS)
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
++#include "partition_alloc/memory_reclaimer.h"
++#endif
++
+ namespace content {
+
+ namespace {
+
++#if BUILDFLAG(IS_OHOS)
++BASE_FEATURE(kPhoneForkBackgroundMemoryReclaim,
++             base::FEATURE_DISABLED_BY_DEFAULT);
++#endif
++
+ using ::base::PassKey;
+ using ::blink::WebDocument;
+ using ::blink::WebFrame;
+@@ -1695,6 +1705,9 @@ void RenderThreadImpl::OnRendererHidden() {
+ }
+
+ void RenderThreadImpl::OnRendererVisible() {
++#if BUILDFLAG(IS_OHOS)
++  background_memory_reclaim_timer_.Stop();
++#endif
+   if (!base::FeatureList::IsEnabled(
+           features::kIsolatesPriorityUseProcessPriority)) {
+     blink::WebV8Features::SetIsolatePriority(
+@@ -1715,7 +1728,37 @@ void RenderThreadImpl::OnRendererBackgrounded() {
+   blink::OnProcessBackgrounded();
+ }
+
++#if BUILDFLAG(IS_OHOS)
++void RenderThreadImpl::OnMainFrameDetached() {
++  if (!base::FeatureList::IsEnabled(kPhoneForkBackgroundMemoryReclaim) ||
++      !::ohos::phone_fork::IsOhosForkChild() || !RendererIsHidden() ||
++      !RendererIsBackgrounded() || background_memory_reclaim_timer_.IsRunning()) {
++    return;
++  }
++
++  // Let frame teardown release its allocations before returning unused pages
++  // to the OS. Blink's periodic reclaimer runs on an idle task runner.
++  background_memory_reclaim_timer_.Start(
++      FROM_HERE, base::Seconds(10),
++      base::BindOnce(
++          [](RenderThreadImpl* renderer) {
++            if (!renderer->RendererIsHidden() ||
++                !renderer->RendererIsBackgrounded() ||
++                !MainFrameCounter::has_main_frame()) {
++              return;
++            }
++            TRACE_EVENT0("base",
++                         "RenderThreadImpl::ReclaimBackgroundMemory");
++            ::partition_alloc::MemoryReclaimer::Instance()->ReclaimFast();
++          },
++          base::Unretained(this)));
++}
++#endif
++
+ void RenderThreadImpl::OnRendererForegrounded() {
++#if BUILDFLAG(IS_OHOS)
++  background_memory_reclaim_timer_.Stop();
++#endif
+   UpdateForegroundCrashKey(/*foreground=*/true);
+   main_thread_scheduler_->SetRendererBackgrounded(false);
+   discardable_memory_allocator_->OnForegrounded();
+diff --git a/content/renderer/render_thread_impl.h b/content/renderer/render_thread_impl.h
+index 0913387..b23bc28 100644
+--- a/content/renderer/render_thread_impl.h
++++ b/content/renderer/render_thread_impl.h
+@@ -33,6 +33,9 @@
+ #include "base/trace_event/typed_macros.h"
+ #include "base/types/pass_key.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_OHOS)
++#include "base/timer/timer.h"
++#endif
+ #include "components/discardable_memory/client/client_discardable_shared_memory_manager.h"
+ #include "content/child/child_thread_impl.h"
+ #include "content/common/agent_scheduling_group.mojom.h"
+@@ -198,6 +201,10 @@ class CONTENT_EXPORT RenderThreadImpl
+
+   bool IsGpuRemoteDisconnected();
+
++#if BUILDFLAG(IS_OHOS)
++  void OnMainFrameDetached();
++#endif
++
+   // Synchronously establish a channel to the GPU plugin if not previously
+   // established or if it has been lost (for example if the GPU plugin crashed).
+   // If there is a pending asynchronous request, it will be completed by the
+@@ -598,8 +605,12 @@ class CONTENT_EXPORT RenderThreadImpl
+
+   std::optional<base::ThreadPoolInstance::ScopedRestrictedTasks>
+       restrict_thread_pool_;
+
++#if BUILDFLAG(IS_OHOS)
++  base::OneShotTimer background_memory_reclaim_timer_;
++#endif
++
+   base::WeakPtrFactory<RenderThreadImpl> weak_factory_{this};
+ };
+
+ }  // namespace content

@@ -43,3 +43,331 @@
  namespace phone_gpm {
  namespace {
  struct Pending {
+--- a/chrome/browser/chrome_browser_interface_binders_webui.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui.cc
+@@ -113,7 +113,7 @@
+ #endif
+
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOP_ANDROID)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOP_ANDROID) || BUILDFLAG(IS_OHOS)
+ #include "chrome/browser/ui/webui/discards/discards.mojom.h"
+ #include "chrome/browser/ui/webui/discards/discards_ui.h"
+ #include "chrome/browser/ui/webui/discards/site_data.mojom.h"
+@@ -450,7 +450,7 @@
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOP_ANDROID)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOP_ANDROID) || BUILDFLAG(IS_OHOS)
+   RegisterWebUIControllerInterfaceBinder<discards::mojom::DetailsProvider,
+                                          DiscardsUI>(map);
+
+--- a/chrome/browser/performance_manager/policies/cannot_discard_reason.h
++++ b/chrome/browser/performance_manager/policies/cannot_discard_reason.h
+@@ -41,10 +41,11 @@
+   kUserEdits = 27,
+   kGlicShared = 28,
+   kWebApp = 29,
++  kPhoneNonRestorableState = 30,
+
+-  kMaxValue = kWebApp,
++  kMaxValue = kPhoneNonRestorableState,
+ };
+-// LINT.ThenChange(//tools/metrics/histograms/enums.xml:CannotDiscardReason)
++// LINT.ThenChange(//tools/metrics/histograms/metadata/performance_manager/enums.xml:CannotDiscardReason)
+
+ const char* CannotDiscardReasonToString(CannotDiscardReason reason);
+
+--- a/chrome/browser/performance_manager/policies/cannot_discard_reason.cc
++++ b/chrome/browser/performance_manager/policies/cannot_discard_reason.cc
+@@ -71,6 +71,8 @@
+       return "Tab is currently shared with Gemini";
+     case CannotDiscardReason::kWebApp:
+       return "Tab is a web application";
++    case CannotDiscardReason::kPhoneNonRestorableState:
++      return "Tab has state that cannot be restored after discard";
+   }
+   NOTREACHED();
+ }
+--- a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
++++ b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
+@@ -9,6 +9,7 @@
+ #include "chrome/browser/glic/public/glic_keyed_service.h"
+ #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+ #include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
++#include "chrome/browser/performance_manager/policies/phone_tab_discard.h"
+ #include "chrome/common/buildflags.h"
+ #include "components/performance_manager/graph/page_node_impl.h"
+ #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
+@@ -16,7 +17,10 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "components/url_matcher/url_matcher.h"
+ #include "components/url_matcher/url_util.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/web_contents.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/device_info.h"
+@@ -440,6 +444,28 @@
+                                  CanDiscardResult::kProtected);
+   }
+
++  // Urgent discards bypass the phone's proactive scan. Preserve transient
++  // tab state before the helper marks a discard attempt. POST is identified
++  // by method even when the body is empty. Leave ordinary GETs eligible.
++  if (discard_reason == DiscardReason::URGENT &&
++      result == CanDiscardResult::kEligible &&
++      ::ohos::phone_fork::IsPhoneForkBrowser()) {
++    if (auto* contents = page_node->GetWebContents().get()) {
++      auto& controller = contents->GetController();
++      const auto* committed = controller.GetLastCommittedEntry();
++      const auto* pending = controller.GetPendingEntry();
++      if ((committed && committed->GetHasPostData()) ||
++          (pending && pending->GetHasPostData()) ||
++          // A renderer-initiated POST can still have a pending GET entry.
++          contents->HasUncommittedNavigationInPrimaryMainFrame() ||
++          chrome::IsProtectedPhoneTab(contents)) {
++        add_reason_and_update_result(
++            CannotDiscardReason::kPhoneNonRestorableState,
++            CanDiscardResult::kProtected);
++      }
++    }
++  }
++
+   // Record metrics regarding the discard decision.
+   // If |cannot_discard_reasons| is null, the caller isn't interested in the
+   // specific reasons, so pass an empty vector to the metrics helper.
+--- a/tools/metrics/histograms/metadata/performance_manager/enums.xml
++++ b/tools/metrics/histograms/metadata/performance_manager/enums.xml
+@@ -69,6 +69,7 @@
+   <int value="27" label="User Edits"/>
+   <int value="28" label="GLIC Shared"/>
+   <int value="29" label="Web App"/>
++  <int value="30" label="Phone Non-Restorable State"/>
+ </enum>
+
+ <!-- LINT.ThenChange(//chrome/browser/performance_manager/policies/cannot_discard_reason.h:CannotDiscardReason) -->
+--- a/chrome/browser/ui/webui/discards/discards_ui.cc
++++ b/chrome/browser/ui/webui/discards/discards_ui.cc
+@@ -6,6 +6,7 @@
+
+ #include <algorithm>
+ #include <array>
++#include <limits>
+ #include <optional>
+ #include <string>
+ #include <string_view>
+@@ -13,7 +14,6 @@
+ #include <vector>
+
+ #include "base/check.h"
+-#include "base/containers/flat_map.h"
+ #include "base/containers/to_vector.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+@@ -362,7 +362,10 @@
+   // This instance is deleted when the supplied pipe is destroyed.
+   explicit DiscardsDetailsProviderImpl(
+       mojo::PendingReceiver<discards::mojom::DetailsProvider> receiver)
+-      : receiver_(this, std::move(receiver)) {}
++      : receiver_(this, std::move(receiver)) {
++    receiver_.set_disconnect_handler(base::BindOnce(
++        &DiscardsDetailsProviderImpl::OnDisconnect, base::Unretained(this)));
++  }
+
+   DiscardsDetailsProviderImpl(const DiscardsDetailsProviderImpl&) = delete;
+   DiscardsDetailsProviderImpl& operator=(const DiscardsDetailsProviderImpl&) =
+@@ -400,17 +403,40 @@
+     // Sorts with ascending importance.
+     std::sort(candidates.begin(), candidates.end());
+
++    // Actions can arrive from a previous rendering of the table. Keep IDs
++    // only for surviving nodes, independently of their new utility rank.
++    absl::flat_hash_map<const PageNode*, int32_t> previous_ids;
++    previous_ids.reserve(page_nodes_by_id_.size());
++    for (const auto& [id, node] : page_nodes_by_id_) {
++      if (node) {
++        previous_ids.emplace(node.get(), id);
++      }
++    }
+     page_nodes_by_id_.clear();
++    page_nodes_by_id_.reserve(candidates.size());
+
+     int32_t rank = 1;
+-    int32_t id = 1;
+     for (auto& candidate : candidates) {
+       discards::mojom::TabDiscardsInfoPtr info(
+           discards::mojom::TabDiscardsInfo::New());
+
+       const base::WeakPtr<const PageNode> page_node = candidate.page_node();
++      if (!page_node) {
++        continue;
++      }
+       content::WebContents* contents = page_node->GetWebContents().get();
+-      CHECK(contents);
++      if (!contents || contents->IsBeingDestroyed()) {
++        continue;
++      }
++      auto previous = previous_ids.find(page_node.get());
++      if (previous != previous_ids.end()) {
++        info->id = previous->second;
++      } else {
++        if (last_id_ == std::numeric_limits<int32_t>::max()) {
++          continue;
++        }
++        info->id = ++last_id_;
++      }
+
+       info->tab_url = contents->GetLastCommittedURL().spec();
+       info->title = base::UTF16ToUTF8(contents->GetTitle());
+@@ -437,8 +463,7 @@
+ #endif  // BUILDFLAG(IS_ANDROID)
+
+       info->utility_rank = rank++;
+-      info->id = id++;
+-      page_nodes_by_id_.insert(std::make_pair(info->id, page_node));
++      page_nodes_by_id_.emplace(info->id, page_node);
+       const auto* live_state_data =
+           performance_manager::PageLiveStateDecorator::Data::FromPageNode(
+               page_node.get());
+@@ -481,12 +506,9 @@
+   void SetAutoDiscardable(int32_t id,
+                           bool is_auto_discardable,
+                           SetAutoDiscardableCallback callback) override {
+-    auto it = page_nodes_by_id_.find(id);
+-    if (it != page_nodes_by_id_.end()) {
+-      content::WebContents* contents = it->second->GetWebContents().get();
+-      CHECK(contents);
++    if (auto row = FindLiveRow(id)) {
+       performance_manager::PageLiveStateDecorator::SetIsAutoDiscardable(
+-          contents, is_auto_discardable);
++          row->contents.get(), is_auto_discardable);
+     }
+     std::move(callback).Run();
+   }
+@@ -494,41 +516,34 @@
+   void DiscardById(int32_t id,
+                    mojom::LifecycleUnitDiscardReason reason,
+                    DiscardByIdCallback callback) override {
+-    auto it = page_nodes_by_id_.find(id);
+-    if (it != page_nodes_by_id_.end() && it->second) {
+-      const PageNode* page_node = it->second.get();
++    if (auto row = FindLiveRow(id)) {
+       performance_manager::user_tuning::DiscardPage(
+-          page_node, reason,
++          row->page.get(), reason,
+           /*ignore_minimum_time_in_background=*/true);
+     }
+     std::move(callback).Run();
+   }
+
+   void FreezeById(int32_t id) override {
+-    auto it = page_nodes_by_id_.find(id);
+-    if (it != page_nodes_by_id_.end() && it->second) {
+-      const PageNode* page_node = it->second.get();
+-      content::WebContents* contents = page_node->GetWebContents().get();
+-      CHECK(contents);
+-      contents->SetPageFrozen(true);
++    if (auto row = FindLiveRow(id);
++        row && row->contents->GetVisibility() != content::Visibility::VISIBLE) {
++      row->contents->SetPageFrozen(true);
+     }
+   }
+
+   void LoadById(int32_t id) override {
+-    auto it = page_nodes_by_id_.find(id);
+-    if (it != page_nodes_by_id_.end() && it->second) {
+-      const PageNode* page_node = it->second.get();
+-      PageNode::LoadingState loading_state = page_node->GetLoadingState();
++    if (auto row = FindLiveRow(id)) {
++      PageNode::LoadingState loading_state = row->page->GetLoadingState();
+       if (loading_state != PageNode::LoadingState::kLoadingNotStarted &&
+           loading_state != PageNode::LoadingState::kLoadingTimedOut) {
+         return;
+       }
+
+-      content::WebContents* contents = page_node->GetWebContents().get();
+-      CHECK(contents);
+-      contents->GetController().SetNeedsReload();
+-      contents->GetController().LoadIfNecessary();
+-      contents->Focus();
++      row->contents->GetController().SetNeedsReload();
++      row->contents->GetController().LoadIfNecessary();
++      if (row->contents && !row->contents->IsBeingDestroyed()) {
++        row->contents->Focus();
++      }
+     }
+   }
+
+@@ -659,10 +674,29 @@
+   }
+
+  private:
++  struct LiveRow {
++    base::WeakPtr<const PageNode> page;
++    base::WeakPtr<content::WebContents> contents;
++  };
++
++  std::optional<LiveRow> FindLiveRow(int32_t id) const {
++    auto it = page_nodes_by_id_.find(id);
++    if (it == page_nodes_by_id_.end() || !it->second) {
++      return std::nullopt;
++    }
++    auto contents = it->second->GetWebContents();
++    if (!contents || contents->IsBeingDestroyed()) {
++      return std::nullopt;
++    }
++    return LiveRow{it->second, std::move(contents)};
++  }
++
++  void OnDisconnect() { GetOwningGraph()->TakeFromGraph(this); }
++
+   mojo::Receiver<discards::mojom::DetailsProvider> receiver_;
+-
+-  // Mapping from id to page node.
+-  base::flat_map<int32_t, base::WeakPtr<const PageNode>> page_nodes_by_id_;
++  int32_t last_id_ = 0;
++  absl::flat_hash_map<int32_t, base::WeakPtr<const PageNode>>
++      page_nodes_by_id_;
+ };
+
+ }  // namespace
+--- a/content/browser/browser_interface_binders.cc
++++ b/content/browser/browser_interface_binders.cc
+@@ -118,6 +118,7 @@
+ #include "mojo/public/cpp/bindings/message.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "net/base/features.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #include "services/device/public/cpp/compute_pressure/buildflags.h"
+ #include "services/device/public/cpp/device_features.h"
+ #include "services/device/public/mojom/battery_monitor.mojom.h"
+@@ -1561,9 +1562,22 @@
+
+ void PopulateDedicatedWorkerBinders(DedicatedWorkerHost* host,
+                                     mojo::BinderMap* map) {
+-  // Do nothing for interfaces that the renderer might request, but doesn't
+-  // always expect to be bound.
+-  map->Add<blink::mojom::FeatureObserver>(base::DoNothing());
++  // A dedicated worker (including a nested one) belongs to one document.
++  // Use the document's existing observer so overlapping frame and worker
++  // Web Locks are counted together. The broker owns this binder map.
++  if (::ohos::phone_fork::IsPhoneForkBrowser()) {
++    map->Add<blink::mojom::FeatureObserver>(base::BindRepeating(
++        [](DedicatedWorkerHost* worker,
++           mojo::PendingReceiver<blink::mojom::FeatureObserver> receiver) {
++          // The ancestor document may already have been replaced.
++          if (auto* frame = worker->GetAncestorRenderFrameHost()) {
++            frame->GetFeatureObserver(std::move(receiver));
++          }
++        },
++        base::Unretained(host)));
++  } else {
++    map->Add<blink::mojom::FeatureObserver>(base::DoNothing());
++  }
+
+   // static binders
+   map->Add<shape_detection::mojom::BarcodeDetectionProvider>(

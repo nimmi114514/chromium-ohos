@@ -37,7 +37,7 @@ diff --git a/base/process/kill_posix.cc b/base/process/kill_posix.cc
 +    // Only the server can verify ownership, signal and reap these children.
 +    // Bound the known-dead wait as in NativeChildProcessMonitor. The server
 +    // retains the raw wait status, including the original crash signal.
-+    const auto killed = ohos::phone_fork::SignalOhosForkChild(handle, SIGKILL);
++    const auto killed = ohos::phone_fork::SignalOhosForkChildKnownDead(handle);
 +    if (killed.value_or(false)) {
 +      ohos::phone_fork::WaitForOhosForkChild(handle, Seconds(1).InMilliseconds(),
 +                                             nullptr);

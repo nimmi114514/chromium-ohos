@@ -1,0 +1,66 @@
+--- a/ohos/adapter/multiprocess/native_child_process/native_child_process_library.h
++++ b/ohos/adapter/multiprocess/native_child_process/native_child_process_library.h
+@@ -48,7 +48,8 @@
+                                          Ability_ChildProcessConfigs*,
+                                          int32_t*);
+   using CreateChildProcessConfigsFunc = Ability_ChildProcessConfigs*();
+-  using DestroyChildProcessConfigsFunc = void(Ability_ChildProcessConfigs*);
++  using DestroyChildProcessConfigsFunc =
++      decltype(OH_Ability_DestroyChildProcessConfigs);
+   using SetProcessNameFunc =
+       Ability_NativeChildProcess_ErrCode(Ability_ChildProcessConfigs*,
+                                          const char*);
+@@ -86,6 +87,8 @@
+   Ability_NativeChildProcess_ErrCode SetIsolationMode(
+       Ability_ChildProcessConfigs* configs,
+       NativeChildProcess_IsolationMode isolation_mode);
++  Ability_NativeChildProcess_ErrCode SetIsolationUid(
++      Ability_ChildProcessConfigs* configs, bool enable);
+   Ability_NativeChildProcess_ErrCode CreateChildProcessWithConfigs(
+       const char* lib_name,
+       Ability_ChildProcessConfigs* configs,
+@@ -100,6 +103,9 @@
+   bool SupportsStartChildProcess();
+   // API supported since API 20
+   bool SupportsStartChildProcessWithConfigs();
++  bool HasIsolatedStartSymbols() const {
++    return supports_start_child_process_with_configs_ && set_isolation_uid_func_;
++  }
+   bool SupportsCreateChildProcessWithConfigs();
+   bool SupportsNativeChildProcessExitCallback();
+
+@@ -111,6 +117,8 @@
+   DestroyChildProcessConfigsFunc* destroy_child_process_configs_func_ = nullptr;
+   SetProcessNameFunc* set_process_name_func_ = nullptr;
+   SetIsolationModeFunc* set_isolation_mode_func_ = nullptr;
++  decltype(OH_Ability_ChildProcessConfigs_SetIsolationUid)*
++      set_isolation_uid_func_ = nullptr;
+   CreateChildProcessWithConfigsFunc* create_child_process_with_configs_func_ =
+       nullptr;
+   RegisterNativeChildProcessExitCallbackFunc*
+--- a/ohos/adapter/multiprocess/native_child_process/native_child_process_library.cc
++++ b/ohos/adapter/multiprocess/native_child_process/native_child_process_library.cc
+@@ -50,6 +50,9 @@
+     lib_child_process_.LoadFunction(
+         &set_isolation_mode_func_,
+         "OH_Ability_ChildProcessConfigs_SetIsolationMode");
++    lib_child_process_.LoadFunction(
++        &set_isolation_uid_func_,
++        "OH_Ability_ChildProcessConfigs_SetIsolationUid");
+     lib_child_process_.LoadFunction(
+         &create_child_process_with_configs_func_,
+         "OH_Ability_CreateNativeChildProcessWithConfigs");
+@@ -146,6 +149,13 @@
+     return NCP_ERR_NOT_SUPPORTED;
+   }
+   return set_isolation_mode_func_(configs, isolation_mode);
++}
++
++Ability_NativeChildProcess_ErrCode NativeChildProcessLibrary::SetIsolationUid(
++    Ability_ChildProcessConfigs* configs, bool enable) {
++  if (!set_isolation_uid_func_)
++    return NCP_ERR_NOT_SUPPORTED;
++  return set_isolation_uid_func_(configs, enable);
+ }
+
+ __attribute__((no_sanitize("cfi", "cfi-icall")))

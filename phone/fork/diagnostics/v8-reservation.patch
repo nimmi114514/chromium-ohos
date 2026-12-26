@@ -1,0 +1,199 @@
+--- /dev/null
++++ b/v8/src/base/ohos-reservation-trial.h
+@@ -0,0 +1,29 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef V8_BASE_OHOS_RESERVATION_TRIAL_H_
++#define V8_BASE_OHOS_RESERVATION_TRIAL_H_
++
++#include <array>
++#include <cstddef>
++
++// Diagnostic overlay only. No addresses or per-page data. Collect on the
++// initializing thread without allocating or logging inside mmap.
++namespace v8::base {
++struct ReservationTrial {
++  struct Attempt {
++    int request_gib_rounded_up;
++    int error;
++    bool has_hint;
++  };
++  std::array<Attempt, 80> attempts{};
++  size_t count = 0;
++  int maximum_gib = 0;
++  int retries = 0;
++  bool overflow = false;
++  bool active = false;
++};
++extern thread_local ReservationTrial* ohos_reservation_trial;
++}  // namespace v8::base
++#endif  // V8_BASE_OHOS_RESERVATION_TRIAL_H_
+--- a/v8/src/base/platform/platform-posix.cc
++++ b/v8/src/base/platform/platform-posix.cc
+@@ -26,6 +26,9 @@
+ #include <unistd.h>
+ #if defined(OSOHOS)
+ #include <hilog/log.h>
++#if defined(__aarch64__)
++#include "src/base/ohos-reservation-trial.h"
++#endif
+ #endif
+ #if defined(__APPLE__) || defined(__DragonFly__) || defined(__FreeBSD__) || \
+     defined(__NetBSD__) || defined(__OpenBSD__)
+@@ -104,6 +107,9 @@
+
+ namespace v8 {
+ namespace base {
++#if defined(OSOHOS) && defined(__aarch64__)
++thread_local ReservationTrial* ohos_reservation_trial = nullptr;
++#endif
+
+ namespace {
+
+@@ -180,6 +186,23 @@
+   int fd = handle.has_value() ? handle->GetPlatformHandle() : -1;
+ #endif
+   void* result = mmap(hint, size, prot, flags, fd, kMmapFdOffset);
++#if defined(OSOHOS) && defined(__aarch64__)
++  if (size >= (8ULL << 30) && access == OS::MemoryPermission::kNoAccess &&
++      !handle && !fixed && page_type == PageType::kPrivate) {
++    const int saved_errno = errno;
++    auto* trial = ohos_reservation_trial;
++    if (trial && trial->active) {
++      if (trial->count < trial->attempts.size()) {
++        trial->attempts[trial->count++] = {
++            static_cast<int>(((size - 1) >> 30) + 1),
++            result == MAP_FAILED ? saved_errno : 0, hint != nullptr};
++      } else {
++        trial->overflow = true;
++      }
++    }
++    errno = saved_errno;
++  }
++#endif
+ #if defined(OSOHOS) && defined(V8_HOST_ARCH_ARM64)
+   if (result == MAP_FAILED &&
+       access == OS::MemoryPermission::kNoAccessWillJitLater) {
+--- a/v8/src/sandbox/sandbox.cc
++++ b/v8/src/sandbox/sandbox.cc
+@@ -15,6 +15,9 @@
+ #include "src/base/emulated-virtual-address-subspace.h"
+ #include "src/base/lazy-instance.h"
+ #include "src/base/macros.h"
++#if defined(OSOHOS) && defined(__aarch64__)
++#include "src/base/ohos-reservation-trial.h"
++#endif
+ #include "src/base/platform/platform.h"
+ #include "src/base/sys-info.h"
+ #include "src/base/utils/random-number-generator.h"
+@@ -389,6 +392,12 @@
+   // can only create a partially-reserved sandbox.
+   bool success;
+   size_t reservation_size = std::min(kSandboxSize, max_reservation_size);
++#if defined(OSOHOS) && defined(__aarch64__)
++  if (auto* trial = base::ohos_reservation_trial) {
++    trial->maximum_gib = static_cast<int>(reservation_size >> 30);
++    trial->active = true;
++  }
++#endif
+   DCHECK(base::bits::IsPowerOfTwo(reservation_size));
+   if (reservation_size < kSandboxSize) {
+     DCHECK_GE(max_reservation_size, kSandboxMinimumReservationSize);
+@@ -415,6 +424,10 @@
+         "Failed to reserve the virtual address space for the V8 sandbox");
+   }
+
++#if defined(OSOHOS) && defined(__aarch64__)
++  if (auto* trial = base::ohos_reservation_trial)
++    trial->active = false;
++#endif
+   CHECK(IsTaggingMaskCompatible(kCodeEntrypointTagMask));
+
+   if (v8_flags.sandbox_prohibit_insecure_mode) {
+@@ -560,6 +573,10 @@
+       break;
+     }
+
++#if defined(OSOHOS) && defined(__aarch64__)
++    if (auto* trial = base::ohos_reservation_trial)
++      ++trial->retries;
++#endif
+     // Can't use this base, so free the reservation and try again
+     vas->FreePages(reservation_base_, size_to_reserve);
+     reservation_base_ = kNullAddress;
+--- a/gin/v8_initializer.cc
++++ b/gin/v8_initializer.cc
+@@ -45,6 +45,13 @@
+ #include "tools/v8_context_snapshot/buildflags.h"
+ #include "v8/include/v8-initialization.h"
+ #include "v8/include/v8-snapshot.h"
++#if BUILDFLAG(IS_OHOS) && defined(__aarch64__) && defined(V8_ENABLE_SANDBOX)
++#include <sys/resource.h>
++
++#include "base/command_line.h"
++#include "base/metrics/sparse_histogram.h"
++#include "v8/src/base/ohos-reservation-trial.h"
++#endif
+
+ #if defined(V8_USE_EXTERNAL_STARTUP_DATA)
+ #if BUILDFLAG(IS_ANDROID)
+@@ -544,7 +551,14 @@
+   }
+ #endif  // V8_USE_EXTERNAL_STARTUP_DATA
+
++#if BUILDFLAG(IS_OHOS) && defined(__aarch64__) && defined(V8_ENABLE_SANDBOX)
++  v8::base::ReservationTrial trial;
++  v8::base::ohos_reservation_trial = &trial;
++#endif
+   v8::V8::Initialize();
++#if BUILDFLAG(IS_OHOS) && defined(__aarch64__) && defined(V8_ENABLE_SANDBOX)
++  v8::base::ohos_reservation_trial = nullptr;
++#endif
+
+   v8_is_initialized = true;
+
+@@ -564,6 +578,42 @@
+   const size_t sizeInGB = size >> 30;
+   DCHECK_EQ(sizeInGB << 30, size);
+   base::UmaHistogramSparse("V8.SandboxReservationSizeGB", sizeInGB);
++#if BUILDFLAG(IS_OHOS) && defined(__aarch64__) && defined(V8_ENABLE_SANDBOX)
++  const std::string type = base::CommandLine::ForCurrentProcess()
++                               ->GetSwitchValueASCII("type");
++  const char* role = type.empty() ? "Browser" :
++                     type == "renderer" ? "Renderer" :
++                     type == "utility" ? "Utility" : "Other";
++  const std::string prefix = std::string("V8.Sandbox.OhosTrial.") + role + ".";
++  auto record = [&prefix](const std::string& key, int value) {
++    base::SparseHistogram::FactoryGet(prefix + key, base::HistogramBase::kNoFlags)
++        ->Add(value);
++  };
++  record("Layout", static_cast<int>(v8::V8::GetSandboxSizeInBytes() >> 30));
++  record("Initial", trial.maximum_gib);
++  record("Reserved", static_cast<int>(sizeInGB));
++  record("Mode", static_cast<int>(v8::V8::GetSandboxMode()));
++  record("HighRetry", trial.retries);
++  record("Attempts", trial.overflow ? -1 : static_cast<int>(trial.count));
++  for (size_t i = 0; i < trial.count; ++i) {
++    const auto& attempt = trial.attempts[i];
++    record(std::string(attempt.has_hint ? "Hint." : "NoHint.") +
++               std::to_string(attempt.request_gib_rounded_up), attempt.error);
++  }
++  for (int resource : {RLIMIT_AS, RLIMIT_DATA}) {
++    struct rlimit limit = {};
++    int value = -1;
++    if (getrlimit(resource, &limit) == 0) {
++      if (limit.rlim_cur == RLIM_INFINITY)
++        value = 0;
++      else if (!limit.rlim_cur)
++        value = -2;
++      else
++        value = static_cast<int>(((limit.rlim_cur - 1) >> 30) + 1);
++    }
++    record(resource == RLIMIT_AS ? "AddressLimit" : "DataLimit", value);
++  }
++#endif
+
+   // When the sandbox is enabled, ArrayBuffers must be allocated inside of
+   // it. To achieve that, PA's ConfigurablePool is created inside the sandbox
