@@ -3371,6 +3371,278 @@ index 917fa87de2..1217439040 100644
        std::u16string error;
        scoped_refptr<const Extension> extension(
            file_util::LoadExtension(info.extension_path, info.extension_location,
+diff --git a/chrome/browser/external_protocol/external_protocol_handler.cc b/chrome/browser/external_protocol/external_protocol_handler.cc
+index 1c59be7919..d59fa5ad09 100644
+--- a/chrome/browser/external_protocol/external_protocol_handler.cc
++++ b/chrome/browser/external_protocol/external_protocol_handler.cc
+@@ -46,6 +46,12 @@
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "base/command_line.h"
++#include "chrome/browser/external_protocol/external_protocol_observer.h"
++#include "chrome/browser/external_protocol/ohos_payment_url.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "components/navigation_interception/intercept_navigation_delegate.h"
+ #else
+@@ -99,6 +105,17 @@ constexpr auto kDeniedSchemes = base::MakeFixedFlatSet<std::string_view>({
+     "vnd.ms.radio",
+ });
+ 
++// Keep merchant parameters out of OHOS console and diagnostic messages.
++std::string ExternalUrlForLog(const GURL& url) {
++#if BUILDFLAG(IS_OHOS)
++  if (url.SchemeIs("intent") || url.SchemeIs("alipay") ||
++      url.SchemeIs("alipays") || url.SchemeIs("weixin")) {
++    return url.GetScheme() + ":";
++  }
++#endif
++  return url.possibly_invalid_spec();
++}
++
+ void AddMessageToConsole(const content::WeakDocumentPtr& document,
+                          blink::mojom::ConsoleMessageLevel level,
+                          const std::string& message) {
+@@ -185,7 +202,7 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
+ 
+   AddMessageToConsole(
+       initiator_document, blink::mojom::ConsoleMessageLevel::kInfo,
+-      "Launched external handler for '" + url.possibly_invalid_spec() + "'.");
++      "Launched external handler for '" + ExternalUrlForLog(url) + "'.");
+ 
+   platform_util::OpenExternal(
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -268,7 +285,7 @@ void OnDefaultSchemeClientWorkerFinished(
+       if (GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+               web_contents)) {
+         LOG(ERROR) << "Skipping ExternalProtocolDialog"
+-                   << ", escaped_url=" << escaped_url.possibly_invalid_spec()
++                   << ", escaped_url=" << ExternalUrlForLog(escaped_url)
+                    << ", initiating_origin="
+                    << url_formatter::FormatOriginForSecurityDisplay(
+                           initiating_origin.value_or(url::Origin()))
+@@ -539,10 +556,42 @@ void ExternalProtocolHandler::LaunchUrl(
+   // the URL", something that probably should be done by the GURL constructor
+   // itself. The GURL constructor does do it in some cases (e.g., mailto) but
+   // not in general. https://crbug.com/40551459.
+-  std::string escaped_url_string = base::EscapeExternalHandlerValue(url.spec());
++  std::string_view target = url.spec();
++#if BUILDFLAG(IS_OHOS)
++  // Resolve before both permission lookup and the Views dialog. A remembered
++  // decision for "intent" must never grant access to an unrelated handler.
++  std::string payment;
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    if (url.SchemeIs("android-app"))
++      return;
++    if (url.SchemeIs("intent") || url.SchemeIs("alipay") ||
++        url.SchemeIs("alipays") || url.SchemeIs("weixin")) {
++      payment = ohos_payment::Resolve(target);
++      if (url.SchemeIs("intent") && payment.empty())
++        return;
++      if (!payment.empty())
++        target = payment;
++    }
++  }
++#endif
++  std::string escaped_url_string = base::EscapeExternalHandlerValue(target);
+   GURL escaped_url(escaped_url_string);
+ 
+   content::WebContents* web_contents = web_contents_getter.Run();
++#if BUILDFLAG(IS_OHOS)
++  if (!payment.empty()) {
++    if (!web_contents || is_in_fenced_frame_tree)
++      return;
++    const bool clicked = ExternalProtocolObserver::TakePaymentClick(web_contents);
++    if (!has_user_gesture &&
++        !ui::PageTransitionCoreTypeIs(page_transition, ui::PAGE_TRANSITION_TYPED) &&
++        !ui::PageTransitionCoreTypeIs(page_transition, ui::PAGE_TRANSITION_AUTO_BOOKMARK) &&
++        (!clicked || initiator_document.AsRenderFrameHostIfValid() !=
++                         web_contents->GetPrimaryMainFrame())) {
++      return;
++    }
++  }
++#endif
+   Profile* profile = nullptr;
+   if (web_contents)  // Maybe NULL during testing.
+     profile = Profile::FromBrowserContext(web_contents->GetBrowserContext());
+@@ -552,7 +601,7 @@ void ExternalProtocolHandler::LaunchUrl(
+   if (block_state == BLOCK) {
+     AddMessageToConsole(
+         initiator_document, blink::mojom::ConsoleMessageLevel::kError,
+-        "Not allowed to launch '" + url.possibly_invalid_spec() + "'" +
++        "Not allowed to launch '" + ExternalUrlForLog(url) + "'" +
+             (g_accept_requests ? "." : " because a user gesture is required."));
+ 
+     if (g_external_protocol_handler_delegate)
+diff --git a/chrome/browser/external_protocol/external_protocol_observer.cc b/chrome/browser/external_protocol/external_protocol_observer.cc
+index 39b8f15791..22e65cb298 100644
+--- a/chrome/browser/external_protocol/external_protocol_observer.cc
++++ b/chrome/browser/external_protocol/external_protocol_observer.cc
+@@ -6,6 +6,14 @@
+ 
+ #include "chrome/browser/external_protocol/external_protocol_handler.h"
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "base/command_line.h"
++#include "base/time/time.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/page.h"
++#include "content/public/browser/web_contents.h"
++#endif
++
+ using content::WebContents;
+ 
+ ExternalProtocolObserver::ExternalProtocolObserver(WebContents* web_contents)
+@@ -19,3 +27,46 @@ void ExternalProtocolObserver::DidGetUserInteraction(
+   if (event.GetType() != blink::WebInputEvent::Type::kGestureScrollBegin)
+     ExternalProtocolHandler::PermitLaunchUrl();
+ }
++
++#if BUILDFLAG(IS_OHOS)
++namespace {
++struct PaymentClick : base::SupportsUserData::Data {
++  static inline const char kKey = 0;
++  explicit PaymentClick(base::TimeTicks time) : start(time) {}
++  const base::TimeTicks start;
++};
++}  // namespace
++
++void ExternalProtocolObserver::DidFinishNavigation(
++    content::NavigationHandle* handle) {
++  if (!handle->IsInPrimaryMainFrame() || !handle->HasCommitted() ||
++      handle->IsSameDocument() ||
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++    return;
++  }
++  auto& page = web_contents()->GetPrimaryPage();
++  page.RemoveUserData(&PaymentClick::kKey);
++  if (handle->StartedWithTransientActivation() && !handle->IsHistory() &&
++      !handle->IsErrorPage() && handle->GetURL().SchemeIsHTTPOrHTTPS() &&
++      web_contents()->GetVisibility() == content::Visibility::VISIBLE) {
++    page.SetUserData(&PaymentClick::kKey,
++                     std::make_unique<PaymentClick>(handle->NavigationStart()));
++  }
++}
++
++void ExternalProtocolObserver::OnVisibilityChanged(
++    content::Visibility visibility) {
++  if (visibility != content::Visibility::VISIBLE) {
++    web_contents()->GetPrimaryPage().RemoveUserData(&PaymentClick::kKey);
++  }
++}
++
++// static
++bool ExternalProtocolObserver::TakePaymentClick(WebContents* contents) {
++  auto click = contents->GetPrimaryPage().TakeUserData(&PaymentClick::kKey);
++  // Match Android RedirectHandler.NAVIGATION_CHAIN_TIMEOUT_MILLIS.
++  return click && contents->GetVisibility() == content::Visibility::VISIBLE &&
++         base::TimeTicks::Now() - static_cast<PaymentClick*>(click.get())->start <=
++             base::Seconds(15);
++}
++#endif  // BUILDFLAG(IS_OHOS)
+diff --git a/chrome/browser/external_protocol/external_protocol_observer.h b/chrome/browser/external_protocol/external_protocol_observer.h
+index 6db322dd84..ddcaf1d15c 100644
+--- a/chrome/browser/external_protocol/external_protocol_observer.h
++++ b/chrome/browser/external_protocol/external_protocol_observer.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_EXTERNAL_PROTOCOL_EXTERNAL_PROTOCOL_OBSERVER_H_
+ #define CHROME_BROWSER_EXTERNAL_PROTOCOL_EXTERNAL_PROTOCOL_OBSERVER_H_
+ 
++#include "build/build_config.h"
+ #include "content/public/browser/web_contents_observer.h"
+ 
+ // ExternalProtocolObserver is responsible for handling messages from
+@@ -18,6 +19,13 @@ class ExternalProtocolObserver : public content::WebContentsObserver {
+ 
+   ~ExternalProtocolObserver() override;
+ 
++#if BUILDFLAG(IS_OHOS)
++  // A script redirect can use its landing page's click only once.
++  static bool TakePaymentClick(content::WebContents* contents);
++  void DidFinishNavigation(content::NavigationHandle* handle) override;
++  void OnVisibilityChanged(content::Visibility visibility) override;
++#endif
++
+   // content::WebContentsObserver overrides.
+   void DidGetUserInteraction(const blink::WebInputEvent& event) override;
+ };
+diff --git a/chrome/browser/external_protocol/ohos_payment_url.h b/chrome/browser/external_protocol/ohos_payment_url.h
+new file mode 100644
+index 0000000000..dcc715cf8d
+--- /dev/null
++++ b/chrome/browser/external_protocol/ohos_payment_url.h
+@@ -0,0 +1,68 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXTERNAL_PROTOCOL_OHOS_PAYMENT_URL_H_
++#define CHROME_BROWSER_EXTERNAL_PROTOCOL_OHOS_PAYMENT_URL_H_
++
++#include <string>
++#include <string_view>
++
++namespace ohos_payment {
++
++// Map only the app's registered payment route. Never decode or re-encode
++// the query string, execute Android extras or follow a browser fallback.
++inline std::string Resolve(std::string_view raw) {
++  const auto colon = raw.find(':');
++  if (colon == raw.npos)
++    return {};
++  auto scheme = raw.substr(0, colon);
++  auto target = raw.substr(colon + 1);
++  std::string_view package;
++  if (scheme == "intent") {
++    const auto hash = target.find('#');
++    if (hash == target.npos || !target.substr(hash).starts_with("#Intent;") ||
++        !target.ends_with(";end"))
++      return {};
++    auto fields = target.substr(hash + 8);
++    if (fields.size() <= 4 || fields.find('#') != fields.npos)
++      return {};
++    fields.remove_suffix(4);
++    if (fields.ends_with(';'))
++      return {};
++    target = target.substr(0, hash);
++    scheme = {};
++    while (!fields.empty()) {
++      const auto end = fields.find(';');
++      const auto field = fields.substr(0, end);
++      if (scheme.empty() && field.starts_with("scheme=") && field.size() > 7) {
++        scheme = field.substr(7);
++      } else if (package.empty() && field.starts_with("package=") &&
++                 field.size() > 8) {
++        package = field.substr(8);
++      } else if (field != "action=android.intent.action.VIEW" &&
++                 !field.starts_with("S.browser_fallback_url=")) {
++        return {};
++      }
++      if (end == fields.npos)
++        break;
++      fields.remove_prefix(end + 1);
++    }
++  }
++  const auto query = target.find('?');
++  if (query == target.npos || query + 1 == target.size() ||
++      target.find_first_of("# \t\r\n") != target.npos)
++    return {};
++  if (scheme == "weixin" && target.starts_with("//wap/pay?") &&
++      (package.empty() || package == "com.tencent.mm"))
++    return "weixin:" + std::string(target);
++  if ((scheme == "alipay" || scheme == "alipays") &&
++      target.starts_with("//platformapi/startapp?") &&
++      (package.empty() || package == "com.eg.android.AlipayGphone"))
++    return "alipays:" + std::string(target);
++  return {};
++}
++
++}  // namespace ohos_payment
++
++#endif  // CHROME_BROWSER_EXTERNAL_PROTOCOL_OHOS_PAYMENT_URL_H_
 diff --git a/chrome/browser/feedback/BUILD.gn b/chrome/browser/feedback/BUILD.gn
 index 9159fe65b6..7a307127be 100644
 --- a/chrome/browser/feedback/BUILD.gn
@@ -9604,10 +9876,10 @@ index 0000000000..05f646043e
 +#endif  // CHROME_BROWSER_UI_BROWSER_LIST_OBSERVER_OHOS_H_
 diff --git a/chrome/browser/ui/ohos/execute_command_singleton.cc b/chrome/browser/ui/ohos/execute_command_singleton.cc
 new file mode 100644
-index 0000000000..81edcacf75
+index 0000000000..8582cdac97
 --- /dev/null
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,277 @@
 +// Copyright (c) 2024 Huawei Device Co., Ltd. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -9627,6 +9899,7 @@ index 0000000000..81edcacf75
 +#include "chrome/browser/ui/browser_command_controller.h"
 +#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "base/files/file_util.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "ui/base/base_window.h"
 +#include "chrome/browser/ui/browser_tabstrip.h"
@@ -9777,13 +10050,37 @@ index 0000000000..81edcacf75
 +        }
 +        case CommandType::kOpenURL: {
 +          // The phone overlay handles its own kOpenURL commands above.
-+          // Route a desktop continuation to the receiving ability's window.
-+          const GURL url(param.url);
-+          if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
-+              url.has_username() || url.has_password()) {
++          // FileOpen delivers a decoded path verified by the receiving
++          // ability. Keep file access separate from HTTP(S) continuation.
++          constexpr char kFileAction[] = "/openFile";
++          const auto split = param.user_data.find('/');
++          const bool file = split != std::string::npos &&
++                            param.user_data.substr(split) == kFileAction;
++          if (split != std::string::npos && !file) {
 +            break;
 +          }
-+          auto* target = FindWindowForWidget(param.user_data);
++          GURL url;
++          if (file) {
++            const base::FilePath path(param.url);
++            base::FilePath temp;
++            if (!path.IsAbsolute() || path.ReferencesParent() ||
++                (!base::FilePath("/storage/Users").IsParent(path) &&
++                 !(base::GetTempDir(&temp) && !temp.empty() &&
++                   path.DirName() == temp.AppendASCII("desktop-open")))) {
++              break;
++            }
++            url = net::FilePathToFileURL(path);
++            if (!url.is_valid() || !url.SchemeIsFile()) {
++              break;
++            }
++          } else {
++            url = GURL(param.url);
++            if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
++                url.has_username() || url.has_password()) {
++              break;
++            }
++          }
++          auto* target = FindWindowForWidget(param.user_data.substr(0, split));
 +          if (!target) {
 +            break;
 +          }
