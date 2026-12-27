@@ -27460,10 +27460,10 @@ index 0000000000..e007956d6d
 +#endif  // OHOS_ADAPTER_WEB_ENTRY_PERMISSION_CONSTANTS_H_
 diff --git a/ohos/adapter/web_entry/profile_directory_guard.cc b/ohos/adapter/web_entry/profile_directory_guard.cc
 new file mode 100644
-index 0000000000..e89765bb1e
+index 0000000000..30bf05df56
 --- /dev/null
 +++ b/ohos/adapter/web_entry/profile_directory_guard.cc
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,202 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license.
 +
@@ -27507,6 +27507,27 @@ index 0000000000..e89765bb1e
 +    result = fcntl(fd, command, lock);
 +  } while (result == -1 && errno == EINTR);
 +  return result;
++}
++
++int ValidateLockFile(int fd) {
++  struct stat info;
++  if (fstat(fd, &info) < 0)
++    return -errno;
++  if (!S_ISREG(info.st_mode) || info.st_nlink != 1 ||
++      info.st_uid != geteuid())
++    return -EINVAL;
++  return 0;
++}
++
++int ConflictingOwner(int fd) {
++  struct flock request{};
++  request.l_type = F_WRLCK;
++  request.l_whence = SEEK_SET;
++  if (FileLock(fd, F_GETLK, &request) < 0)
++    return -errno;
++  if (request.l_type == F_UNLCK)
++    return 0;
++  return request.l_pid > 0 ? request.l_pid : -EAGAIN;
 +}
 +
 +}  // namespace
@@ -27562,17 +27583,25 @@ index 0000000000..e89765bb1e
 +    return dir_info.st_dev == device_ && dir_info.st_ino == directory_inode_
 +               ? 0 : -EBUSY;
 +  }
-+  ScopedFd file(openat(dir.get(), kLockFile,
-+                       O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
-+                       0600));
++  // A failed writable probe also generates IN_CLOSE_WRITE. Once contention
++  // is known, poll read-only so a waiting window cannot keep waking itself.
++  // The read-only fd must be closed BEFORE F_SETLK. Closing any descriptor
++  // for the same inode afterwards would drop this process's record lock.
++  constexpr int flags = O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
++  if (contended_) {
++    ScopedFd probe(openat(dir.get(), kLockFile, O_RDONLY | flags));
++    if (probe.get() >= 0 && ValidateLockFile(probe.get()) == 0) {
++      const int owner = ConflictingOwner(probe.get());
++      if (owner > 0)
++        return owner;
++    }
++  }
++  ScopedFd file(openat(dir.get(), kLockFile, O_RDWR | O_CREAT | flags, 0600));
 +  if (file.get() < 0)
 +    return -errno;
-+  struct stat file_info;
-+  if (fstat(file.get(), &file_info) < 0)
-+    return -errno;
-+  if (!S_ISREG(file_info.st_mode) || file_info.st_nlink != 1 ||
-+      file_info.st_uid != geteuid())
-+    return -EINVAL;
++  const int validation = ValidateLockFile(file.get());
++  if (validation != 0)
++    return validation;
 +  struct flock request{};
 +  request.l_type = F_WRLCK;
 +  request.l_whence = SEEK_SET;
@@ -27580,12 +27609,11 @@ index 0000000000..e89765bb1e
 +    const int error = errno;
 +    if (error != EACCES && error != EAGAIN)
 +      return -error;
-+    if (FileLock(file.get(), F_GETLK, &request) < 0)
-+      return -errno;
-+    if (request.l_type == F_UNLCK)
-+      return -EAGAIN;
-+    return request.l_pid > 0 ? request.l_pid : -EAGAIN;
++    contended_ = true;
++    const int owner = ConflictingOwner(file.get());
++    return owner == 0 ? -EAGAIN : owner;
 +  }
++  contended_ = false;
 +  fd_ = file.take();
 +  owner_ = getpid();
 +  device_ = dir_info.st_dev;
@@ -27598,6 +27626,7 @@ index 0000000000..e89765bb1e
 +    close(fd_);
 +  fd_ = -1;
 +  owner_ = 0;
++  contended_ = false;
 +}
 +
 +int BrowserStartGuard::Prepare(const std::vector<std::string>& args,
@@ -27639,10 +27668,10 @@ index 0000000000..e89765bb1e
 +}  // namespace ohos::adapter::web_entry
 diff --git a/ohos/adapter/web_entry/profile_directory_guard.h b/ohos/adapter/web_entry/profile_directory_guard.h
 new file mode 100644
-index 0000000000..62f3735660
+index 0000000000..0de905460a
 --- /dev/null
 +++ b/ohos/adapter/web_entry/profile_directory_guard.h
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,56 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license.
 +
@@ -27673,6 +27702,7 @@ index 0000000000..62f3735660
 +  void Release();
 +
 + private:
++  bool contended_ = false;
 +  int fd_ = -1;
 +  pid_t owner_ = 0;
 +  dev_t device_ = 0;

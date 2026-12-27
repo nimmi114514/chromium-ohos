@@ -33,7 +33,7 @@
     {
       "name": "0006-ohos-native-adapter.patch",
       "files": 413,
-      "sha256": "cf620f71aeca69e4f21a26c82bad6a34286f847dbfeb3cad23741599d445790e"
+      "sha256": "27ea2c3f5da28702e3dfbafd1a802ac7287a9518ea9ba185fe8f632a96f5a468"
     },
     {
       "name": "0007-ohos-ui-and-ozone.patch",

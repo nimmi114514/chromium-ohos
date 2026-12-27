@@ -1,6 +1,8 @@
 #include "ohos/adapter/web_entry/profile_directory_guard.h"
 
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/inotify.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -9,6 +11,7 @@
 #include <atomic>
 #include <barrier>
 #include <cassert>
+#include <cerrno>
 #include <cerrno>
 #include <filesystem>
 #include <string>
@@ -108,15 +111,27 @@ int main(int argc, char** argv) {
   assert(read(channel[0], &signal, 1) == 1);
   BrowserStartGuard candidate;
   bool start = false;
+  assert(candidate.Prepare(args, true, start) == owner && !start);
+  const int events = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+  assert(events >= 0);
+  assert(inotify_add_watch(events, file.c_str(), IN_CLOSE_WRITE) >= 0);
   for (int i = 0; i < 80; ++i) {
     assert(candidate.Prepare(args, true, start) == owner && !start);
     assert(!candidate.Started() && !candidate.Finished());
   }
+  // Retries must not generate false owner-exit notifications.
+  inotify_event event{};
+  assert(read(events, &event, sizeof(event)) == -1 && errno == EAGAIN);
   struct stat before, after;
   assert(stat(file.c_str(), &before) == 0);
   assert(write(channel[0], &signal, 1) == 1);
   close(channel[0]);
   CheckChild(owner);
+  pollfd pending{events, POLLIN, 0};
+  assert(poll(&pending, 1, 2000) == 1);
+  assert(read(events, &event, sizeof(event)) == sizeof(event));
+  assert(event.mask == IN_CLOSE_WRITE);
+  close(events);
 
   constexpr int kThreads = 12;
   std::barrier together(kThreads);
