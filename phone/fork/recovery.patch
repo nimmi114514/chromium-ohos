@@ -67,7 +67,7 @@
  }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -1523,12 +1523,15 @@
+@@ -1579,12 +1579,15 @@
        contents->GetUserAgentOverride().ua_metadata_override.has_value() &&
        !contents->GetUserAgentOverride().ua_metadata_override->mobile);
    SetPhoneFullscreenState(contents, contents->IsFullscreen(), state);
@@ -85,18 +85,18 @@
              !committed.has_username() && !committed.has_password() &&
              !contents->GetBrowserContext()->IsOffTheRecord() &&
              !contents->GetController().IsInitialNavigation() &&
-@@ -1541,7 +1544,7 @@
-   const bool ready = painted || contents->GetPrimaryMainFrame()->IsErrorDocument() ||
-       (!contents->IsLoading() && !contents->GetController().IsInitialNavigation() &&
-        !contents->GetController().GetLastCommittedEntry()->IsInitialEntry());
+@@ -1608,7 +1611,7 @@
+     else
+       ready = true;
+   }
 -  state.Set("previewReady", painted);
 +  state.Set("previewReady", live && painted);
    state.Set("startupContentReady", ready);
-   state.Set("restorePreviewKey", PhoneRestorePreviewKey(contents, ready));
-   state.Set("loading", contents->IsLoading());
-@@ -1610,6 +1613,12 @@
-       web_contents()->GetPrimaryPage().RemoveUserData(&PhoneLinkClick::kKey);
-       EndPull(false);
+   if (!ready && PhonePreviewPending(contents))
+     state.Set("paintPending", true);
+@@ -1683,6 +1686,12 @@
+       // Rebuild from the current document, never replay a hidden snapshot.
+       PublishNavigation();
      }
 +  }
 +

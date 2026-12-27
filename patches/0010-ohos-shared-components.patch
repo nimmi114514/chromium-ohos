@@ -153695,15 +153695,16 @@ index d197ba066e..9450411261 100644
  
      if (is_apple) {
 diff --git a/net/BUILD.gn b/net/BUILD.gn
-index a8427ec072..93257beead 100644
+index a8427ec072..eba14a5ffe 100644
 --- a/net/BUILD.gn
 +++ b/net/BUILD.gn
-@@ -1259,6 +1259,27 @@ component("net") {
+@@ -1259,6 +1259,28 @@ component("net") {
      "//third_party/simdutf",
    ]
  
 +  if (is_ohos) {
 +    sources += [
++      "base/network_change_filter_ohos.h",
 +      "base/network_change_notifier_ohos.cc",
 +      "base/network_change_notifier_ohos.h",
 +      "base/platform_mime_util_ohos.cc",
@@ -153726,6 +153727,113 @@ index a8427ec072..93257beead 100644
    public_deps = [
      ":chrome_root_store_types",
      ":disk_cache_buildflags",
+diff --git a/net/base/network_change_filter_ohos.h b/net/base/network_change_filter_ohos.h
+new file mode 100644
+index 0000000000..9644a58033
+--- /dev/null
++++ b/net/base/network_change_filter_ohos.h
+@@ -0,0 +1,101 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef NET_BASE_NETWORK_CHANGE_FILTER_OHOS_H_
++#define NET_BASE_NETWORK_CHANGE_FILTER_OHOS_H_
++
++#include <algorithm>
++#include <cstdint>
++#include <iterator>
++#include <optional>
++#include <span>
++#include <string>
++#include <utility>
++
++#include "network/netmanager/net_connection_type.h"
++
++namespace net {
++
++// Compare only complete, consecutive default-network properties. Like
++// NetworkChangeNotifierApple, err on the side of notifying if either snapshot
++// is missing. DNS is refreshed independently (VPNs can use a different net).
++class OhosNetworkChangeFilter {
++ public:
++  using Snapshot = std::optional<std::string>;
++
++  // The SDK owns all input until the callback returns. Copy named fields only,
++  // not padding or unused array slots. This key never leaves the process.
++  static Snapshot Capture(const NetConn_NetHandle* handle,
++                          const NetConn_ConnectionProperties& props) {
++    if (!handle || handle->netId <= 0 || !props.ifaceName[0] ||
++        props.netAddrListSize <= 0) {
++      return std::nullopt;
++    }
++    std::string key;
++    auto number = [&key](auto n) {
++      key.append(std::to_string(n)).push_back(':');
++    };
++    auto text = [&key](const auto& field) {
++      auto end = std::find(std::begin(field), std::end(field), '\0');
++      if (end == std::end(field)) {
++        return false;
++      }
++      key.append(std::begin(field), end).push_back('\0');
++      return true;
++    };
++    auto list = [&number](const auto& fields, int32_t count, auto append) {
++      if (count < 0 || static_cast<size_t>(count) > std::size(fields)) {
++        return false;
++      }
++      number(count);
++      for (const auto& item : std::span(fields).first(count)) {
++        if (!append(item)) {
++          return false;
++        }
++      }
++      return true;
++    };
++    auto addr = [&](const NetConn_NetAddr& a) {
++      number(a.family);
++      number(a.prefixlen);
++      number(a.port);
++      return text(a.address);
++    };
++    auto route = [&](const NetConn_Route& r) {
++      number(r.hasGateway);
++      number(r.isDefaultRoute);
++      return text(r.iface) && addr(r.destination) &&
++             (!r.hasGateway || addr(r.gateway));
++    };
++    const auto& proxy = props.httpProxy;
++    number(handle->netId);
++    number(props.mtu);
++    number(proxy.port);
++    if (!text(props.ifaceName) || !text(props.domain) ||
++        !text(props.tcpBufferSizes) ||
++        !list(props.netAddrList, props.netAddrListSize, addr) ||
++        !list(props.dnsList, props.dnsListSize, addr) ||
++        !list(props.routeList, props.routeListSize, route) ||
++        !text(proxy.host) ||
++        !list(proxy.exclusionList, proxy.exclusionListSize, text)) {
++      return std::nullopt;
++    }
++    return key;
++  }
++
++  bool ShouldNotify(Snapshot current) {
++    const bool duplicate = current && current == last_;
++    last_ = std::move(current);
++    return !duplicate;
++  }
++
++  void Reset() { last_.reset(); }
++
++ private:
++  Snapshot last_;
++};
++
++}  // namespace net
++
++#endif  // NET_BASE_NETWORK_CHANGE_FILTER_OHOS_H_
 diff --git a/net/base/network_change_notifier.cc b/net/base/network_change_notifier.cc
 index 6294bbec43..eff34dbd7c 100644
 --- a/net/base/network_change_notifier.cc
@@ -153791,10 +153899,10 @@ index 60a90a6929..aaa2172015 100644
  #endif
 diff --git a/net/base/network_change_notifier_ohos.cc b/net/base/network_change_notifier_ohos.cc
 new file mode 100644
-index 0000000000..ff93e0fb7f
+index 0000000000..57bdcb39e5
 --- /dev/null
 +++ b/net/base/network_change_notifier_ohos.cc
-@@ -0,0 +1,365 @@
+@@ -0,0 +1,379 @@
 +
 +/*
 + * Copyright (c) 2023-2025 Huawei Device Co., Ltd.
@@ -153853,7 +153961,8 @@ index 0000000000..ff93e0fb7f
 +
 +enum class NetworkEvent { kCapabilitiesChanged, kAddressChanged, kUnavailable };
 +using NetworkEventCallback = base::RepeatingCallback<void(
-+    NetworkEvent, NetworkChangeNotifier::ConnectionType)>;
++    NetworkEvent, NetworkChangeNotifier::ConnectionType,
++    OhosNetworkChangeFilter::Snapshot)>;
 +
 +// The SDK invokes callbacks on FFRT threads without a user-data parameter.
 +// Publish only a posting callback here, never the thread-bound notifier itself.
@@ -153870,7 +153979,8 @@ index 0000000000..ff93e0fb7f
 +void PostNetworkEvent(
 +    NetworkEvent event,
 +    NetworkChangeNotifier::ConnectionType type =
-+        NetworkChangeNotifier::CONNECTION_UNKNOWN) {
++        NetworkChangeNotifier::CONNECTION_UNKNOWN,
++    OhosNetworkChangeFilter::Snapshot properties = std::nullopt) {
 +  auto& callbacks = GetNativeNetworkCallbacks();
 +  NetworkEventCallback notify;
 +  {
@@ -153878,7 +153988,7 @@ index 0000000000..ff93e0fb7f
 +    notify = callbacks.notify;
 +  }
 +  if (notify) {
-+    notify.Run(event, type);
++    notify.Run(event, type, std::move(properties));
 +  }
 +}
 +
@@ -153937,7 +154047,10 @@ index 0000000000..ff93e0fb7f
 +    NetConn_NetHandle* net_handle,
 +    NetConn_ConnectionProperties* connection_properties) {
 +  if (connection_properties) {
-+    PostNetworkEvent(NetworkEvent::kAddressChanged);
++    PostNetworkEvent(NetworkEvent::kAddressChanged,
++                     NetworkChangeNotifier::CONNECTION_UNKNOWN,
++                     OhosNetworkChangeFilter::Capture(
++                         net_handle, *connection_properties));
 +  }
 +}
 +
@@ -153977,20 +154090,29 @@ index 0000000000..ff93e0fb7f
 +      base::SingleThreadTaskRunner::GetCurrentDefault(),
 +      base::BindRepeating(
 +          [](base::WeakPtr<NetworkChangeNotifierOhos> notifier,
-+             NetworkEvent event, ConnectionType type) {
++             NetworkEvent event, ConnectionType type,
++             OhosNetworkChangeFilter::Snapshot properties) {
 +            if (!notifier) {
 +              return;
 +            }
 +            switch (event) {
 +              case NetworkEvent::kCapabilitiesChanged:
++                notifier->network_change_filter_.Reset();
 +                notifier->OnConnectionChanged(type);
 +                notifier->OnConnectionSubtypeChanged(type, SUBTYPE_UNKNOWN);
 +                break;
 +              case NetworkEvent::kAddressChanged:
 +                notifier->OnDNSChanged();
-+                notifier->OnIPAddressChanged();
++                // An IP change flushes live HTTP and HTTP/2 connections.
++                // Available and broadcast events have no properties and
++                // always invalidate the previous snapshot.
++                if (notifier->network_change_filter_.ShouldNotify(
++                        std::move(properties))) {
++                  notifier->OnIPAddressChanged();
++                }
 +                break;
 +              case NetworkEvent::kUnavailable:
++                notifier->network_change_filter_.Reset();
 +                notifier->ConnectionUnavailable();
 +                break;
 +            }
@@ -154162,10 +154284,10 @@ index 0000000000..ff93e0fb7f
 +}  // namespace net
 diff --git a/net/base/network_change_notifier_ohos.h b/net/base/network_change_notifier_ohos.h
 new file mode 100644
-index 0000000000..dfab67a471
+index 0000000000..363528e29b
 --- /dev/null
 +++ b/net/base/network_change_notifier_ohos.h
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,168 @@
 +/*
 + * Copyright (c) 2023-2025 Huawei Device Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without modification,
@@ -154210,6 +154332,7 @@ index 0000000000..dfab67a471
 +#include "base/threading/thread_checker.h"
 +#include "net/base/net_export.h"
 +#include "net/base/network_change_notifier.h"
++#include "net/base/network_change_filter_ohos.h"
 +
 +#include "network/netmanager/net_connection_type.h"
 +#include "network/netmanager/net_connection.h"
@@ -154325,6 +154448,7 @@ index 0000000000..dfab67a471
 +  const char* common_events_[1] = {COMMON_EVENT_CONNECTIVITY_CHANGE};
 +  int32_t events_num_ = std::size(common_events_);
 +  CommonEvent_Subscriber* subscriber_ = nullptr;
++  OhosNetworkChangeFilter network_change_filter_;
 +  // Must be last: posted SDK notifications are invalidated before teardown.
 +  base::WeakPtrFactory<NetworkChangeNotifierOhos> weak_factory_{this};
 +};
@@ -164778,7 +164902,7 @@ index e81ef2ec02..0f28f2fe51 100644
 +}  // namespace
 +#endif
 diff --git a/services/preferences/tracked/tracked_persistent_pref_store_factory.cc b/services/preferences/tracked/tracked_persistent_pref_store_factory.cc
-index e1de1d1942..e2bae424c6 100644
+index e1de1d1942..327f26d096 100644
 --- a/services/preferences/tracked/tracked_persistent_pref_store_factory.cc
 +++ b/services/preferences/tracked/tracked_persistent_pref_store_factory.cc
 @@ -10,6 +10,7 @@
@@ -164795,7 +164919,7 @@ index e1de1d1942..e2bae424c6 100644
            validation_delegate_ref, config->reporting_ids_count, os_crypt));
 +#if BUILDFLAG(IS_OHOS)
 +  if (os_crypt && !unprotected_configuration.empty() &&
-+      !base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-ui")) {
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-phone-vault")) {
 +    unprotected_pref_hash_filter->PrepareBackgroundValidation(
 +        CreatePrefHashStore(*config, /*use_super_hmac=*/false,
 +                            /*use_super_encrypted_hash=*/false),
