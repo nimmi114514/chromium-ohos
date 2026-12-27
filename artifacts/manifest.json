@@ -1,5 +1,5 @@
 {
-  "created": "2026-12-26T09:23:32.151767+00:00",
+  "created": "2026-12-27T15:02:05.602645+00:00",
   "chromiumVersion": "158.0.8116.0",
   "chromiumRevision": "566635fe3ce2912169a6ca76a00a7ee1d8e400e9",
   "api": 26,
@@ -10,13 +10,13 @@
   "runtimeValidation": "pending",
   "hap": {
     "path": "chromium-158.0.8116.0-ohos-api26-arm64-release-signed.hap",
-    "size": 193322158,
-    "sha256": "e6d473ba6e3012927f8c4981c6b2838325c43a7d60dc1d38af20e2b62d9b80fe"
+    "size": 193322156,
+    "sha256": "3ea82d39cd4ef6373115dd79a1654fabf20ae8d5ee31e2647eb090d74605f3d3"
   },
   "unsignedHap": {
     "path": "chromium-158.0.8116.0-ohos-api26-arm64-release-unsigned.hap",
-    "size": 193270994,
-    "sha256": "cbd9365c7510cd890376aae4b668fd293ac5f3ac3b66a4038d30c3c7c882e975"
+    "size": 193271043,
+    "sha256": "43e63b68e69e87f38ce82e25c1b1efd96d46cb0533de2059d5fb492aebc0135c"
   },
   "nativeLibraries": [
     {
@@ -31,10 +31,10 @@
     },
     {
       "path": "libs/arm64-v8a/libchrome_main_web.so",
-      "sha256": "ce9445888f33beff873bbdb90afdaa0be3accbdad3acbe4d8216fe2cf3c28b16",
+      "sha256": "71c1daa9f08b196c9868777c38d95434183568f2b8e935fc10197d555128194f",
       "sizeBytes": 254106632,
       "zipCompressionMethod": 8,
-      "buildSourceSha256": "4e20e695a9cffe3c627789e15b03c1dc00dfc04e37a91759ec5fd6a160eb2a8c",
+      "buildSourceSha256": "5abb03e0889315f362747099b4db5c43ba4976963b052b0cbadcecab1dfa77ca",
       "allocatedSectionsMatchBuild": true,
       "allocatedSectionsChecked": 27,
       "symbolsStripped": true
@@ -42,7 +42,7 @@
   ],
   "nativeBuildIds": {
     "libadapter.so": "b3021084fa8567451aab50dc94f2b25c6b46c56d",
-    "libchrome_main_web.so": "aaac1dedfea10904159ccfa4943a15cd3050d4d3"
+    "libchrome_main_web.so": "72e7abc419a789c2481d61182c7612f51b6a2ed0"
   },
   "resources": [
     {
@@ -1216,7 +1216,7 @@
     "compileSdkVersion": "26.0.0.105",
     "minAPIVersion": 260000026,
     "targetAPIVersion": 260000026,
-    "versionName": "1.1.3",
+    "versionName": "1.1.4",
     "debug": false,
     "deviceTypes": [
       "2in1",

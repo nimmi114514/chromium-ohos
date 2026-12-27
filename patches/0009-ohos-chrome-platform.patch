@@ -8123,6 +8123,28 @@ index 3137b9ad6d..2e60cd4e0f 100644
  
  source_set("sync") {
    sources = [
+diff --git a/chrome/browser/sync/sync_service_factory.cc b/chrome/browser/sync/sync_service_factory.cc
+index 64323bef78..e7a4c38dab 100644
+--- a/chrome/browser/sync/sync_service_factory.cc
++++ b/chrome/browser/sync/sync_service_factory.cc
+@@ -140,7 +140,7 @@ namespace {
+ tab_groups::TabGroupSyncService* GetTabGroupSyncService(Profile* profile) {
+   CHECK(profile);
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+-    BUILDFLAG(IS_WIN)
++    BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OHOS)
+   tab_groups::TabGroupSyncService* service =
+       tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile);
+   CHECK(service);
+@@ -159,7 +159,7 @@ tab_groups::TabGroupSyncService* GetTabGroupSyncService(Profile* profile) {
+ #else
+   return nullptr;
+ #endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) ||
+-        // BUILDFLAG(IS_WIN)
++        // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OHOS)
+ }
+ 
+ // Returns TemplateURLService or nullptr if the feature is disabled. Currently,
 diff --git a/chrome/browser/themes/BUILD.gn b/chrome/browser/themes/BUILD.gn
 index c84bd3ff08..12b1008694 100644
 --- a/chrome/browser/themes/BUILD.gn
