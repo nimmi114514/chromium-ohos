@@ -6,6 +6,7 @@
 
 | 目标 | 下一步 |
 | --- | --- |
+| [两端快速重启时的资料占用提示](#两端快速重启时的资料占用提示) | 查明划掉后台后立即重开的等待原因，缩短等待并避免短暂占用时闪现冲突提示。 |
 | [手机主页与 Discover](#主页专项验证) | 宽屏壁纸修正版已覆盖安装，待用同一张 Google 主题壁纸对照 Android Chrome。快捷方式横滚、整卡回弹和 Discover 双栏已在内屏验证，待补测外屏与分屏。 |
 | [手机标签总览与闲置标签页](#标签总览与闲置标签页) | 排查横滑关闭后的补位停顿，对齐 Android Chrome 的长按菜单、拖动排序、闲置与重复标签归档及管理设置。 |
 | [手机系统文件打开方式](#系统文件打开方式) | 常用文件已通过实测，后续补测其他应用提供的临时文件和各媒体编解码组合。 |
@@ -15,6 +16,33 @@
 | [桌面版冷启动](#桌面版冷启动) | 补测首次输入、多标签会话和正常退出。在鸿蒙 PC 及外接显示器上核对首窗位置、缩放和耗时。 |
 
 手机版扩展支持仍为[长期目标](#尚未开放)。
+
+## 两端快速重启时的资料占用提示
+
+用户反馈从最近任务划掉 Chromium 后立即重开，短暂出现「另一个 Chromium 进程正在使用这份资料」，随后自动进入浏览器。两端共用同一套保护逻辑，尚未分别测量等待时间。
+
+内核 [PR #14](https://github.com/nimmi114514/chromium-ohos/pull/14) 通过 `ProfileDirectoryGuard` 对用户资料目录加锁，防止两个浏览器主进程同时写入。HAP [PR #6](https://github.com/nimmi114514/chromium-desktop-ohos/pull/6) 保留启动请求，`BrowserStartupRequest` 在锁冲突时立即显示提示，每 400 ms 重试。dev 拆分渲染进程后仍保留此保护。
+
+### 各平台启动流程对照
+
+- Android [ProcessList.handleProcessStartWithPredecessor()](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/services/core/java/com/android/server/am/ProcessList.java#L2232) 在识别到正在退出的前任进程时，可推迟新进程启动，等退出通知或超时后继续。
+- OpenHarmony [AppRunningManager](https://github.com/openharmony/ability_ability_runtime/blob/a0047a48162ef9b18dd403c14925058d506c3d0f/services/appmgr/src/app_running_manager.cpp#L118) 查找可复用进程时排除正在终止、被杀或被用户清理的记录。[常规启动路径](https://github.com/openharmony/ability_ability_runtime/blob/a0047a48162ef9b18dd403c14925058d506c3d0f/services/appmgr/src/app_mgr_service_inner.cpp#L2362) 找不到可用记录时可创建新记录并启动进程。[WaitForRemoteProcessExit()](https://github.com/openharmony/ability_ability_runtime/blob/a0047a48162ef9b18dd403c14925058d506c3d0f/services/appmgr/src/app_mgr_service_inner.cpp#L4926) 用于系统终止等流程，未见常规重开保证等待旧进程退出。商用 HarmonyOS 的实际时序仍需实测。
+- Chromium 158 iOS 的 Blink 构建由 `ios/web/init/web_main_runner_factory.mm` 选择 `IOSContentMainRunner`。应用层 `ios/chrome/app/main_controller.mm` 在窗口连接时先展示与开屏一致的界面，覆盖资料初始化等耗时步骤。`ProfileManagerIOSImpl` 在同一进程内复用已有资料对象，正在加载时合并等待回调。这能借鉴到启动界面和多窗口请求管理，不能证明跨进程互斥可省略。
+
+### 退出原因与故障恢复
+
+- [ ] 两端在 `UIAbility.onCreate` 对照 [LaunchParam](https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/reference/apis-ability-kit/js-apis-app-ability-abilityConstant.md) 与首次取锁结果。验证从最近任务划掉后立即重开时，能否拿到 `USER_REQUEST` 和可选的 `lastExitDetailInfo`（API 18+）。仅在本机比对退出记录的 PID 与 `F_GETLK` 返回的持锁 PID，统计匹配、不匹配或未知，结合退出时间、子原因和 RSS/PSS 分析。退出记录可能缺失或对应更早的实例，不能用作锁释放时间。
+- [ ] 区分用户划掉、升级、崩溃和系统资源管控。`RESOURCE_CONTROL` 还包括 CPU、I/O 和温度等原因，可通过 `lastExitMessage` 在本机区分应用内存超限与系统内存压力，不记录原文。手机版 `EntryAbility.ets` 已对 `CPP_CRASH`、`JS_ERROR`、`APP_FREEZE` 暂缓自动加载旧标签。保留正常划掉及偶发内存回收后的活动页恢复，仅在证实连续恢复触发内存超限后评估降级。
+- [ ] 单独评估 [appRecovery](https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/reference/apis-ability-kit/js-apis-app-ability-appRecovery.md) 的 `APP_RECOVERY` 启动与 Chromium 会话恢复是否重复。核对后台保存、故障时回调可用性及防循环策略，C++ 崩溃重启标志从 API 24 支持。普通划掉重开不依赖故障恢复。
+
+当前 OHOS 使用 `OHOSBrowserProfile.lock` 上的 POSIX 记录锁。PID 仅用于诊断，禁止根据退出记录、`/proc` 或进程探测结果删锁、跳过取锁或修复磁盘索引。仅成功取得目录锁后才能继续初始化资料。
+
+### 排查与验收
+
+- [ ] 分别记录旧主进程释放锁、新进程首次尝试与成功获取锁、首帧和首次可操作的时间，区分退出清理、轮询延迟与正常启动耗时。
+- [ ] 保留无竞争时的 `F_SETLK` 快速路径。竞争时评估在后台线程用 [F_SETLKW](https://man7.org/linux/man-pages/man2/fcntl_locking.2.html) 等待同一把锁，验证设备支持和唤醒时延。该操作无内置超时，现有 `FileLock()` 自动重试 `EINTR`。先解决超时、取消和迟到回调，避免持启动互斥量阻塞其他窗口，同一目录只保留一个等待者。
+- [ ] 短暂竞争时评估延续系统开屏，持续占用时保留明确提示和重试。真实启动错误应及时显示，禁止删锁或绕过互斥。
+- [ ] 手机和桌面分别验证快速重开、正常冷启动、持续占用和等待中取消。桌面补测多窗口。确认短暂竞争不闪提示、实际等待缩短、原标签与外部打开请求不丢失或重复处理。
 
 ## 桌面版冷启动
 
