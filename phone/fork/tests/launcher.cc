@@ -6,6 +6,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -22,8 +23,34 @@ int main(int argc, char** argv) {
     assert(!api::StartOhosForkServer(argv[1]));
     return 0;
   }
+  int inherited[2];
+  assert(pipe2(inherited, O_CLOEXEC | O_NONBLOCK) == 0);
+  const int previous = prctl(PR_GET_NO_NEW_PRIVS, 0UL, 0UL, 0UL, 0UL);
+  assert(previous >= 0);
   assert(api::StartOhosForkServer(argv[1], std::getenv("TEST_PRELOAD") ? argv[1] : nullptr));
+  assert(prctl(PR_GET_NO_NEW_PRIVS, 0UL, 0UL, 0UL, 0UL) == previous);
+  // The server (including the preload variant) must not keep the write end.
+  close(inherited[1]);
+  char byte;
+  assert(read(inherited[0], &byte, 1) == 0);
+  close(inherited[0]);
   assert(api::IsPhoneForkBrowser() && !api::IsOhosForkChild());
+  // Reject only the request. Do not close a caller-owned handle or lose the
+  // server when a directory or O_PATH handle follows a valid channel.
+  int pair[2];
+  assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) == 0);
+  auto reject_handle = [&](int fd) {
+    assert(fd >= 0);
+    assert(api::LaunchOhosForkChild("probe#1", {{pair[1], 8}, {fd, 9}}) < 0);
+    assert(errno == EACCES);
+    assert(api::IsPhoneForkServerConnected() && fcntl(fd, F_GETFD) >= 0);
+    close(fd);
+  };
+  reject_handle(open(".", O_DIRECTORY | O_RDONLY | O_CLOEXEC));
+  reject_handle(open("/dev/null", O_PATH | O_CLOEXEC));
+  close(pair[1]);
+  assert(recv(pair[0], &byte, 1, MSG_DONTWAIT) == 0);
+  close(pair[0]);
   constexpr int kUnchangedExitCode = 42;
   int unknown_result = kUnchangedExitCode;
   assert(!api::GetOhosForkChildStatus(getpid()).has_value());

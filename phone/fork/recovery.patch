@@ -1,13 +1,43 @@
+--- a/chrome/browser/ui/sad_tab_helper.h
++++ b/chrome/browser/ui/sad_tab_helper.h
+@@ -6,6 +6,7 @@
+ #define CHROME_BROWSER_UI_SAD_TAB_HELPER_H_
+
+ #include <memory>
++#include <optional>
+
+ #include "content/public/browser/web_contents_observer.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+@@ -63,10 +64,12 @@
+   void PrimaryMainFrameRenderProcessGone(
+       base::TerminationStatus status) override;
+   void RenderViewReady() override;
++  void OnVisibilityChanged(content::Visibility visibility) override;
+   void DidFinishNavigation(
+       content::NavigationHandle* navigation_handle) override;
+
+   std::unique_ptr<SadTab> sad_tab_;
++  std::optional<int> phone_reload_entry_id_;
+
+   ui::ScopedUnownedUserData<SadTabHelper> scoped_unowned_user_data_;
+ };
 --- a/chrome/browser/ui/sad_tab_helper.cc
 +++ b/chrome/browser/ui/sad_tab_helper.cc
-@@ -8,15 +8,53 @@
+@@ -4,19 +4,59 @@
+
+ #include "chrome/browser/ui/sad_tab_helper.h"
+
++#include "base/functional/bind.h"
++#include "base/memory/weak_ptr.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "build/build_config.h"
  #include "chrome/browser/lifetime/browser_shutdown.h"
  #include "chrome/browser/preloading/prefetch/no_state_prefetch/chrome_no_state_prefetch_contents_delegate.h"
  #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 +#include "chrome/browser/signin/dice_tab_helper.h"
  #include "chrome/browser/ui/sad_tab.h"
-+#include "chrome/browser/ui/webauthn/authenticator_request_window.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/webauthn/authenticator_request_window.h"
  #include "components/performance_manager/public/mojom/lifecycle.mojom.h"
  #include "components/tabs/public/tab_interface.h"
  #include "content/common/content_navigation_policy.h"
@@ -15,65 +45,138 @@
 +#include "content/public/browser/navigation_controller.h"
 +#include "content/public/browser/navigation_entry.h"
  #include "content/public/browser/navigation_handle.h"
-+#include "ohos/adapter/multiprocess/fork_server_ohos.h"
  #include "content/public/browser/web_contents.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
 
  namespace {
 +
 +// Match Android TabWebContentsObserver for ordinary background tabs.
 +// Keep Chromium's foreground error UI and its separate eviction path.
 +// A dead frame has already lost its URL, so consult the committed entry.
-+bool DeferPhoneReload(content::WebContents* contents) {
-+  if (!::ohos::phone_fork::IsPhoneForkBrowser() ||
++std::optional<int> PhoneReloadEntryId(content::WebContents* contents,
++                                      bool returning) {
++  if (!::ohos::phone_fork::IsPhoneForkServerConnected() ||
 +      contents->IsBeingDestroyed() ||
-+      contents->GetVisibility() != content::Visibility::HIDDEN ||
++      contents->GetVisibility() != (returning ? content::Visibility::VISIBLE
++                                               : content::Visibility::HIDDEN) ||
 +      contents->GetBrowserContext()->IsOffTheRecord()) {
-+    return false;
++    return std::nullopt;
 +  }
 +  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
 +  auto& controller = contents->GetController();
 +  const auto* entry = controller.GetLastCommittedEntry();
-+  if (!tab || tab->IsActivated() || controller.GetPendingEntry() ||
++  if (!tab || tab->GetContents() != contents || tab->IsActivated() != returning ||
++      controller.GetPendingEntry() ||
 +      !entry || entry->IsInitialEntry() || entry->GetHasPostData() ||
 +      entry->GetPageType() != content::PAGE_TYPE_NORMAL ||
 +      !entry->GetURL().SchemeIsHTTPOrHTTPS() ||
 +      entry->GetURL() != entry->GetVirtualURL() ||
 +      IsPhonePasskeyRecoveryTab(contents)) {
-+    return false;
++    return std::nullopt;
 +  }
 +  const auto* signin = DiceTabHelper::FromWebContents(contents);
 +  if (signin && signin->IsChromeSigninPage()) {
-+    return false;
++    return std::nullopt;
 +  }
-+  // A shared renderer can die again before this tab is selected.
-+  if (!controller.NeedsReload()) {
-+    controller.SetNeedsReload();
-+  }
-+  return true;
++  return entry->GetUniqueID();
 +}
 
  SadTabKind SadTabKindFromTerminationStatus(base::TerminationStatus status) {
    switch (status) {
-@@ -125,6 +163,10 @@
+@@ -72,6 +112,10 @@
+
+ void SadTabHelper::DidFinishNavigation(
+     content::NavigationHandle* navigation_handle) {
++  if (navigation_handle->IsInPrimaryMainFrame() &&
++      navigation_handle->HasCommitted()) {
++    phone_reload_entry_id_.reset();
++  }
+   if (!content::ShouldSkipEarlyCommitPendingForCrashedFrame()) {
+     return;
+   }
+@@ -124,12 +168,71 @@
+     return;
    }
 
++  // A disconnected phone fork service cannot be restarted in this browser.
++  // Expose Chromium's manual recovery UI without queuing another launch.
++  if (status == base::TERMINATION_STATUS_LAUNCH_FAILED &&
++      ::ohos::phone_fork::IsPhoneForkBrowser()) {
++    InstallSadTab(status);
++    return;
++  }
    if (SadTab::ShouldShow(status)) {
-+    if (status != base::TERMINATION_STATUS_EVICTED_FOR_MEMORY &&
-+        DeferPhoneReload(web_contents())) {
-+      return;
++    if (status != base::TERMINATION_STATUS_EVICTED_FOR_MEMORY) {
++      if (auto id = PhoneReloadEntryId(web_contents(), /*returning=*/false)) {
++        // Another tab can reuse and lose this shared renderer again. Keep
++        // one intent here, separate from Chromium's own restore requests.
++        phone_reload_entry_id_ = id;
++        return;
++      }
 +    }
      InstallSadTab(status);
    }
  }
+
++void SadTabHelper::OnVisibilityChanged(content::Visibility visibility) {
++  if (!phone_reload_entry_id_ || visibility != content::Visibility::VISIBLE) {
++    return;
++  }
++  const int expected = *phone_reload_entry_id_;
++  phone_reload_entry_id_.reset();
++  auto* contents = web_contents();
++  auto& controller = contents->GetController();
++  if (browser_shutdown::HasShutdownStarted() || sad_tab_ ||
++      contents->IsBeingDestroyed() || !contents->IsCrashed() ||
++      controller.NeedsReload() || controller.GetPendingEntry()) {
++    return;
++  }
++
++  // WebContentsImpl calls SetActive after the visibility observers. Arm
++  // only this activation, after rechecking the launcher and the same entry.
++  if (PhoneReloadEntryId(contents, /*returning=*/true) == expected) {
++    controller.SetNeedsReload();
++    return;
++  }
++
++  // Installing the overlay can itself hide the WebContents. Let the
++  // visibility change finish and don't replace an intervening navigation.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](base::WeakPtr<content::WebContents> page) {
++            if (!page || browser_shutdown::HasShutdownStarted() ||
++                page->IsBeingDestroyed() || !page->IsCrashed() ||
++                page->GetController().NeedsReload() ||
++                page->GetController().GetPendingEntry()) {
++              return;
++            }
++            auto* tab = tabs::TabInterface::MaybeGetFromContents(page.get());
++            auto* helper = tab ? SadTabHelper::From(tab) : nullptr;
++            if (helper && helper->web_contents() == page.get() &&
++                !helper->sad_tab_ && !helper->phone_reload_entry_id_) {
++              helper->InstallSadTab(page->GetCrashedStatus());
++            }
++          },
++          contents->GetWeakPtr()));
++}
++
+ void SadTabHelper::InstallSadTab(base::TerminationStatus status) {
++  phone_reload_entry_id_.reset();
+   sad_tab_ =
+       SadTab::Create(web_contents(), SadTabKindFromTerminationStatus(status));
+ }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -1579,12 +1579,15 @@
+@@ -1579,12 +1579,17 @@
        contents->GetUserAgentOverride().ua_metadata_override.has_value() &&
        !contents->GetUserAgentOverride().ua_metadata_override->mobile);
    SetPhoneFullscreenState(contents, contents->IsFullscreen(), state);
 -  state.Set("webDocument", contents->GetPrimaryMainFrame()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS());
-+  const bool live = !contents->IsCrashed() &&
-+                    contents->GetPrimaryMainFrame()->IsRenderFrameLive();
++  // A restored tab may legitimately have no live frame before its first
++  // navigation. Only a failed renderer should invalidate the preview.
++  const bool crashed = contents->IsCrashed();
++  const bool live = !crashed && contents->GetPrimaryMainFrame()->IsRenderFrameLive();
 +  state.Set("webDocument", live &&
 +            contents->GetPrimaryMainFrame()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS());
    // A committed tab can continue while subresources are still loading.
@@ -85,25 +188,206 @@
              !committed.has_username() && !committed.has_password() &&
              !contents->GetBrowserContext()->IsOffTheRecord() &&
              !contents->GetController().IsInitialNavigation() &&
-@@ -1608,7 +1611,7 @@
+@@ -1602,17 +1607,19 @@
+        !contents->GetController().GetLastCommittedEntry()->IsInitialEntry());
+   bool ready = page.GetUserData(&kPhoneRestoreMeaningfulPaint) ||
+                contents->GetPrimaryMainFrame()->IsErrorDocument();
+-  if (!ready && has_content) {
++  if (!crashed && !ready && has_content) {
+     if (PhonePlayingPreview(contents))
+       ArmPhonePreviewFallback(page);
      else
        ready = true;
    }
 -  state.Set("previewReady", painted);
+-  state.Set("startupContentReady", ready);
+-  if (!ready && PhonePreviewPending(contents))
 +  state.Set("previewReady", live && painted);
-   state.Set("startupContentReady", ready);
-   if (!ready && PhonePreviewPending(contents))
++  // An interrupted restore must clear the overlay without handing scroll
++  // or zoom to a dead frame, even if the old page had already painted.
++  state.Set("startupContentReady", !crashed && ready);
++  if (!crashed && !ready && PhonePreviewPending(contents))
      state.Set("paintPending", true);
-@@ -1683,6 +1686,12 @@
-       // Rebuild from the current document, never replay a hidden snapshot.
+-  state.Set("restorePreviewKey", PhoneRestorePreviewKey(contents, ready));
++  state.Set("restorePreviewKey", PhoneRestorePreviewKey(contents, crashed || ready));
+   state.Set("loading", contents->IsLoading());
+   state.Set("loadProgress", contents->ShouldShowLoadingUI() ? contents->GetLoadProgress() : -1.0);
+ }
+@@ -1684,6 +1691,8 @@
        PublishNavigation();
      }
-+  }
-+
-+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
-+    web_contents()->GetPrimaryPage().RemoveUserData(&PhoneLinkClick::kKey);
-+    EndPull(false);
-+    PublishNavigation();
    }
++
++  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override;
 
    void PrimaryPageChanged(content::Page&) override {
+     EndPull(false);
+@@ -1781,10 +1790,18 @@
+   }
+
+   void PublishNavigation() {
+     navigation_deferred_ = web_contents()->GetVisibility() != content::Visibility::VISIBLE;
+-    if (navigation_deferred_)
+-      return;
++    if (navigation_deferred_) {
++      // Installing the sad tab can hide the active WebContents before this
++      // observer hears about the crash. Its ArkUI preview still covers the
++      // error surface. Send the terminal state now and refresh on visibility.
++      auto* tab = web_contents()->IsCrashed()
++                      ? tabs::TabInterface::MaybeGetFromContents(web_contents())
++                      : nullptr;
++      if (!tab || !tab->IsActivated())
++        return;
++    }
+     base::DictValue state;
+     state.Set("navigationTab", tab_id_);
+     SetPhoneNavigationState(web_contents(), state);
+     if (auto json = base::WriteJson(state))
+@@ -3333,6 +3350,15 @@
+            !PhoneRestorePreviewKey(contents, false).empty();
+   }
+
++  static void CancelFor(content::WebContents* page) {
++    // A hidden tab can lose a shared renderer after the user has switched.
++    // Never release another tab's player or an in-flight background capture.
++    auto* owner = static_cast<PhonePaint*>(
++        page->GetBrowserContext()->GetUserData(&kOwner));
++    if (owner && owner->page_.get() == page)
++      owner->Forget();
++  }
++
+   void Shown(content::WebContents* page, const std::string& key) {
+     if (sent_ && key_ == key && page_.get() == page && Current())
+       shown_ = true;
+@@ -3404,7 +3430,8 @@
+     const auto& url = page->GetLastCommittedURL();
+     auto* entry = page->GetController().GetLastCommittedEntry();
+     const auto key = PhonePreviewKey(tab);
+-    if (key.empty() || !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
++    if (page->IsCrashed() || !page->GetPrimaryMainFrame()->IsRenderFrameLive() ||
++        key.empty() || !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
+         url.has_password() || url != page->GetVisibleURL() || !entry ||
+         entry->GetHasPostData() || entry->GetHttpStatusCode() != 200 ||
+         page->IsLoading() || page->GetPrimaryMainFrame()->IsErrorDocument() ||
+@@ -3418,7 +3445,8 @@
+     // takes these from Java's RenderCoordinates, which Aura doesn't have.
+     recording_id_ = tab->GetHandle().raw_value();
+     service_->CaptureTab(recording_id_, page, false, 1.f, -1, -1, base::BindOnce(
+-        &PhonePaint::Captured, weak_.GetWeakPtr(), page->GetWeakPtr(), key, size),
++        &PhonePaint::Captured, weak_.GetWeakPtr(), page->GetWeakPtr(),
++        page->GetPrimaryPage().GetWeakPtr(), key, size),
+         Service::CapturePurpose::kPhoneStartup);
+   }
+
+@@ -3521,10 +3549,22 @@
+   }
+
+  private:
+-  void Captured(base::WeakPtr<content::WebContents> page, std::string key,
+-                gfx::Size size, Service::Status status) {
++  void Captured(base::WeakPtr<content::WebContents> page,
++                base::WeakPtr<content::Page> document,
++                std::string key, gfx::Size size, Service::Status status) {
++    // Serialization can outlive a renderer or a same-URL navigation. A
++    // background capture need not be visible, but must still own this document.
+     auto* tab = page ? tabs::TabInterface::MaybeGetFromContents(page.get()) : nullptr;
+-    if (status != Service::kOk || !tab || PhonePreviewKey(tab) != key) {
++    const auto* entry = page ? page->GetController().GetLastCommittedEntry() : nullptr;
++    if (status != Service::kOk || !tab || tab->GetContents() != page.get() ||
++        page->IsBeingDestroyed() || page->IsCrashed() || !document ||
++        document.get() != &page->GetPrimaryPage() ||
++        !page->GetPrimaryMainFrame()->IsRenderFrameLive() ||
++        page->GetPrimaryMainFrame()->IsErrorDocument() ||
++        !entry || entry->IsInitialEntry() || entry->GetHasPostData() ||
++        entry->GetHttpStatusCode() != 200 ||
++        page->GetLastCommittedURL() != page->GetVisibleURL() ||
++        PhonePreviewKey(tab) != key) {
+       Forget();
+       return;
+     }
+@@ -3539,7 +3579,8 @@
+
+   bool Current() const {
+     auto* tab = page_ ? tabs::TabInterface::MaybeGetFromContents(page_.get()) : nullptr;
+-    return tab && tab->IsActivated() && !key_.empty() && PhonePreviewKey(tab) == key_;
++    return tab && tab->IsActivated() && !page_->IsCrashed() &&
++           !key_.empty() && PhonePreviewKey(tab) == key_;
+   }
+
+   void Play(Recording recording) {
+@@ -3671,6 +3712,18 @@
+   bool busy_ = false;
+   base::WeakPtrFactory<PhonePaint> weak_{this};
+ };
++
++void PhonePageColors::PrimaryMainFrameRenderProcessGone(base::TerminationStatus) {
++  auto* contents = web_contents();
++  contents->GetPrimaryPage().RemoveUserData(&PhoneLinkClick::kKey);
++  EndPull(false);
++  if (contents->IsCrashed()) {
++    // Invalidate the key and callbacks before notifying the selected tab.
++    PhoneRestorePreviewKey(contents, /*finished=*/true);
++    PhonePaint::CancelFor(contents);
++  }
++  PublishNavigation();
++}
+
+ // FMP may be absent (for example on a page with long-lived requests).
+ // Start one watchdog from the first usable content, never from launch.
+--- a/chrome/browser/ui/views/sad_tab_view.cc
++++ b/chrome/browser/ui/views/sad_tab_view.cc
+@@ -13,7 +13,9 @@
+ #include "chrome/browser/ui/sad_tab_controller.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
++#include "components/strings/grit/components_strings.h"
+ #include "content/public/common/result_codes.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #include "ui/accessibility/ax_enums.mojom.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -111,6 +113,17 @@
+   image->SetProperty(views::kCrossAxisAlignmentKey,
+                      views::LayoutAlignment::kStart);
+
++  // A browser whose launch service disconnected cannot start another
++  // renderer. Reuse Chromium's restart advice. A single launch failure
++  // with a working service still gets the usual manual reload action.
++  const bool restart_required = ::ohos::phone_fork::IsPhoneForkBrowser() &&
++                                !::ohos::phone_fork::IsPhoneForkServerConnected();
++  if (restart_required) {
++    title_id = IDS_SAD_TAB_RELOAD_TITLE;
++    message_id = IDS_SAD_TAB_RELOAD_RESTART_BROWSER;
++    sub_message_ids.clear();
++  }
++
+   // Title.
+   title_ = container->AddChildView(
+       std::make_unique<views::Label>(l10n_util::GetStringUTF16(title_id)));
+@@ -183,6 +196,12 @@
+                                views::MaximumFlexSizeRule::kUnbounded)
+           .WithAlignment(views::LayoutAlignment::kEnd));
+
++  if (restart_required) {
++    // Both the reload button and help link need a working renderer.
++    actions_container->SetVisible(false);
++    message_->SetFocusBehavior(FocusBehavior::ALWAYS);
++  }
++
+   // Needed to ensure this View is drawn even if a sibling (such as dev tools)
+   // has a z-order.
+   SetPaintToLayer();
+@@ -197,8 +216,12 @@
+
+ void SadTabView::AddedToWidget() {
+   if (action_button_->GetWidget() && action_button_->GetWidget()->IsActive()) {
+-    action_button_->RequestFocus();
++    if (action_button_->parent()->GetVisible()) {
++      action_button_->RequestFocus();
++    } else {
++      message_->RequestFocus();
++    }
+   }
+ }
+
+ gfx::RoundedCornersF SadTabView::GetBackgroundRadii() const {

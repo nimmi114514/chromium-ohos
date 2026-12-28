@@ -18,7 +18,14 @@
 #include "ohos/adapter/multiprocess/fork_server_ohos.h"
 #include "ohos/adapter/multiprocess/phone_fork_fonts.h"
 #include "ohos/adapter/multiprocess/native_child_process/native_child_process_main.h"
+#include "ohos/adapter/multiprocess/phone_fork_channels.h"
 #include "ohos/adapter/web_entry/web_entry.h"
+
+// An isolated build must use a verified system launcher. It must not ship
+// this overlay with the pre-ChromeMain single-process fallback instead.
+#if defined(ENABLE_ISOLATED_CHILD_PROCESS)
+#error "The phone fork experiment cannot provide system-isolated renderers."
+#endif
 
 namespace ohos::phone_fork {
 namespace {
@@ -139,18 +146,16 @@ void PrepareBrowser(std::vector<std::string>& args) {
       std::none_of(args.begin(), args.end(), [](const std::string& arg) {
         return arg.starts_with("--ohos-phone-vault=") || arg.starts_with("--type=");
       });
-#if !defined(ENABLE_ISOLATED_CHILD_PROCESS)
   if (eligible)
     SnapshotFonts();
   Dl_info info{};
   if (eligible && dladdr(reinterpret_cast<void*>(&ChildMain), &info) &&
-      info.dli_fname &&
+      info.dli_fname && PhoneForkChannels::Supported() &&
       StartOhosForkServer(info.dli_fname, "libchrome_main_web.so")) {
     optimize_for_size = size_trial;
     OH_LOG_Print(LOG_APP, LOG_WARN, 1, "CrForkRun", "server=1");
     return;
   }
-#endif
   // This is still pre-ChromeMain. A broken server after startup must not
   // silently start another server or switch a running renderer to single mode.
   OH_LOG_Print(LOG_APP, LOG_WARN, 1, "CrForkRun",
@@ -169,6 +174,13 @@ int LaunchBrowserChild(const std::vector<std::string>& arguments,
                        const std::vector<std::pair<int, int>>& fds) {
   const int role = Role(arguments);
   if (!role || fds.empty())
+    return -1;
+  PhoneForkChannels channels(/*renderer=*/role == 1, getpid());
+  for (const auto& [fd, key] : fds) {
+    if (!channels.Add(key, fd))
+      return -1;
+  }
+  if (!channels.Complete())
     return -1;
   std::string wire;
   for (const auto& arg : arguments) {
@@ -196,6 +208,7 @@ int LaunchBrowserChild(const std::vector<std::string>& arguments,
     _exit(82);
   prctl(PR_SET_NAME, role == 1 ? "CrForkRenderer" : "CrForkUtility", 0, 0, 0);
   adapter::multiprocess::AppSpawnCommunication::FdRemapVector handles;
+  PhoneForkChannels channels(/*renderer=*/role == 1, OhosForkChildBrowserPid());
   for (auto* node = args.fdList.head; node; node = node->next) {
     if (!node->fdName || node->fd < 0)
       _exit(83);
@@ -203,11 +216,12 @@ int LaunchBrowserChild(const std::vector<std::string>& arguments,
     int id = -1;
     const char* end = name.data() + name.size();
     auto [ptr, ec] = std::from_chars(name.data(), end, id);
-    if (ec != std::errc{} || ptr != end || id < 0)
+    if (ec != std::errc{} || ptr != end || id < 0 ||
+        !channels.Add(id, node->fd))
       _exit(84);
     handles.emplace_back(id, node->fd);
   }
-  if (handles.empty())
+  if (!channels.Complete())
     _exit(85);
   adapter::multiprocess::AppSpawnCommunication::SetFdIdsRemap(handles);
   ReportOhosForkStage(OhosForkStage::kDescriptors, handles.size());

@@ -1,18 +1,3 @@
-diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
-index 5b93f31..d7f4a12 100644
---- a/content/renderer/BUILD.gn
-+++ b/content/renderer/BUILD.gn
-@@ -400,6 +400,10 @@ target(link_target_type, "renderer") {
-     ]
-   }
-
-+  if (is_ohos) {
-+    deps += [ "//ohos/adapter:adapter" ]
-+  }
-+
-   if (is_linux || is_chromeos || is_android || is_ohos) {
-     deps += [ "//sandbox:sandbox_buildflags" ]
-   }
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
 index d4f3e4f..96b03bf 100644
 --- a/content/renderer/render_frame_impl.cc
@@ -36,11 +21,12 @@ diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_th
 index 1a0ff1d..6f43c91 100644
 --- a/content/renderer/render_thread_impl.cc
 +++ b/content/renderer/render_thread_impl.cc
-@@ -225,10 +225,20 @@
+@@ -225,10 +225,29 @@
  #include "base/test/clang_profiling.h"
  #endif
 
 +#if BUILDFLAG(IS_OHOS)
++#include "base/metrics/sparse_histogram.h"
 +#include "ohos/adapter/multiprocess/fork_server_ohos.h"
 +#include "partition_alloc/memory_reclaimer.h"
 +#endif
@@ -52,22 +38,33 @@ index 1a0ff1d..6f43c91 100644
 +#if BUILDFLAG(IS_OHOS)
 +BASE_FEATURE(kPhoneForkBackgroundMemoryReclaim,
 +             base::FEATURE_DISABLED_BY_DEFAULT);
++
++enum class PhoneReclaimEvent { kScheduled = 1, kCancelled, kSkipped, kRan };
++
++void RecordPhoneReclaimEvent(PhoneReclaimEvent event) {
++  base::SparseHistogram::FactoryGet("Memory.OhosTrial.ReclaimEvent",
++                                    base::HistogramBase::kNoFlags)
++      ->Add(static_cast<int>(event));
++}
 +#endif
 +
  using ::base::PassKey;
  using ::blink::WebDocument;
  using ::blink::WebFrame;
-@@ -1695,6 +1705,9 @@ void RenderThreadImpl::OnRendererHidden() {
+@@ -1695,6 +1714,12 @@ void RenderThreadImpl::OnRendererHidden() {
  }
 
  void RenderThreadImpl::OnRendererVisible() {
 +#if BUILDFLAG(IS_OHOS)
-+  background_memory_reclaim_timer_.Stop();
++  if (background_memory_reclaim_timer_.IsRunning()) {
++    background_memory_reclaim_timer_.Stop();
++    RecordPhoneReclaimEvent(PhoneReclaimEvent::kCancelled);
++  }
 +#endif
    if (!base::FeatureList::IsEnabled(
            features::kIsolatesPriorityUseProcessPriority)) {
      blink::WebV8Features::SetIsolatePriority(
-@@ -1715,7 +1728,37 @@ void RenderThreadImpl::OnRendererBackgrounded() {
+@@ -1715,7 +1740,48 @@ void RenderThreadImpl::OnRendererBackgrounded() {
    blink::OnProcessBackgrounded();
  }
 
@@ -81,6 +78,7 @@ index 1a0ff1d..6f43c91 100644
 +
 +  // Let frame teardown release its allocations before returning unused pages
 +  // to the OS. Blink's periodic reclaimer runs on an idle task runner.
++  RecordPhoneReclaimEvent(PhoneReclaimEvent::kScheduled);
 +  background_memory_reclaim_timer_.Start(
 +      FROM_HERE, base::Seconds(10),
 +      base::BindOnce(
@@ -88,11 +86,18 @@ index 1a0ff1d..6f43c91 100644
 +            if (!renderer->RendererIsHidden() ||
 +                !renderer->RendererIsBackgrounded() ||
 +                !MainFrameCounter::has_main_frame()) {
++              RecordPhoneReclaimEvent(PhoneReclaimEvent::kSkipped);
 +              return;
 +            }
 +            TRACE_EVENT0("base",
 +                         "RenderThreadImpl::ReclaimBackgroundMemory");
++            const auto begin = base::TimeTicks::Now();
 +            ::partition_alloc::MemoryReclaimer::Instance()->ReclaimFast();
++            const auto elapsed = base::TimeTicks::Now() - begin;
++            RecordPhoneReclaimEvent(PhoneReclaimEvent::kRan);
++            base::SparseHistogram::FactoryGet("Memory.OhosTrial.ReclaimUs",
++                                              base::HistogramBase::kNoFlags)
++                ->Add(elapsed.InMicroseconds());
 +          },
 +          base::Unretained(this)));
 +}
@@ -100,7 +105,10 @@ index 1a0ff1d..6f43c91 100644
 +
  void RenderThreadImpl::OnRendererForegrounded() {
 +#if BUILDFLAG(IS_OHOS)
-+  background_memory_reclaim_timer_.Stop();
++  if (background_memory_reclaim_timer_.IsRunning()) {
++    background_memory_reclaim_timer_.Stop();
++    RecordPhoneReclaimEvent(PhoneReclaimEvent::kCancelled);
++  }
 +#endif
    UpdateForegroundCrashKey(/*foreground=*/true);
    main_thread_scheduler_->SetRendererBackgrounded(false);

@@ -13,14 +13,17 @@ export TMPDIR="$build"
 compiler="$src/third_party/llvm-build/Release+Asserts/bin/clang++"
 mp=ohos/adapter/multiprocess
 native=$mp/native_child_process
-mkdir -p "$build/$native"
-cp "$src/$native"/native_child_process_{args_wrapper,configs_wrapper,library}.{cc,h} \
+mkdir -p "$build/$native" "$build/$mp/command_line"
+cp "$src/$mp"/command_line/command_line_helper.{cc,h} "$build/$mp/command_line/"
+cp "$src/$native"/native_child_process_{args_wrapper,configs_wrapper,library,main}.{cc,h} \
   "$build/$native/"
 patch --batch --fuzz=0 -d "$build" -p1 < ../isolated-launch.patch
+# Only this fixture uses a pristine ChildMain. The fork adapter owns its entry.
+patch --batch --fuzz=0 -d "$build" -p1 < host-child-main.patch
 "$compiler" -std=c++20 -O2 -Wall -Wextra -Werror \
   -Wno-ignored-attributes -Wno-unknown-attributes -Wno-availability \
   -I"$build" -I"$src" -idirafter "$src/ohos_sdk/openharmony/native/sysroot/usr/include" \
-  host_test.cc "$build/$native"/*.cc "$src/$mp/command_line/command_line_helper.cc" \
+  host_test.cc "$build/$native"/*.cc "$build/$mp/command_line/command_line_helper.cc" \
   -o "$build/test"
 if (( $# == 0 )); then
   for resource in icudtl.dat snapshot_blob.bin locale.pak resources.pak \

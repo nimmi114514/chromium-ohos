@@ -16,7 +16,7 @@
 +namespace v8::base {
 +struct ReservationTrial {
 +  struct Attempt {
-+    int request_gib_rounded_up;
++    size_t request_bytes;
 +    int error;
 +    bool has_hint;
 +  };
@@ -64,7 +64,7 @@
 +    if (trial && trial->active) {
 +      if (trial->count < trial->attempts.size()) {
 +        trial->attempts[trial->count++] = {
-+            static_cast<int>(((size - 1) >> 30) + 1),
++            size,
 +            result == MAP_FAILED ? saved_errno : 0, hint != nullptr};
 +      } else {
 +        trial->overflow = true;
@@ -125,11 +125,12 @@
      reservation_base_ = kNullAddress;
 --- a/gin/v8_initializer.cc
 +++ b/gin/v8_initializer.cc
-@@ -45,6 +45,13 @@
+@@ -45,6 +45,14 @@
  #include "tools/v8_context_snapshot/buildflags.h"
  #include "v8/include/v8-initialization.h"
  #include "v8/include/v8-snapshot.h"
 +#if BUILDFLAG(IS_OHOS) && defined(__aarch64__) && defined(V8_ENABLE_SANDBOX)
++#include <errno.h>
 +#include <sys/resource.h>
 +
 +#include "base/command_line.h"
@@ -139,22 +140,35 @@
 
  #if defined(V8_USE_EXTERNAL_STARTUP_DATA)
  #if BUILDFLAG(IS_ANDROID)
-@@ -544,7 +551,14 @@
+@@ -544,7 +552,27 @@
    }
  #endif  // V8_USE_EXTERNAL_STARTUP_DATA
 
 +#if BUILDFLAG(IS_OHOS) && defined(__aarch64__) && defined(V8_ENABLE_SANDBOX)
++  // Sample the process soft limit once on each side of initialization.
++  // Do not make system calls or publish histograms in the allocator.
++  auto read_trial_limit = [](int resource) -> std::optional<rlim_t> {
++    const int saved_errno = errno;
++    struct rlimit limit = {};
++    const bool success = getrlimit(resource, &limit) == 0;
++    errno = saved_errno;
++    if (!success)
++      return std::nullopt;
++    return limit.rlim_cur;
++  };
++  const auto data_before = read_trial_limit(RLIMIT_DATA);
 +  v8::base::ReservationTrial trial;
 +  v8::base::ohos_reservation_trial = &trial;
 +#endif
    v8::V8::Initialize();
 +#if BUILDFLAG(IS_OHOS) && defined(__aarch64__) && defined(V8_ENABLE_SANDBOX)
 +  v8::base::ohos_reservation_trial = nullptr;
++  const auto data_after = read_trial_limit(RLIMIT_DATA);
 +#endif
 
    v8_is_initialized = true;
 
-@@ -564,6 +578,42 @@
+@@ -564,6 +592,57 @@
    const size_t sizeInGB = size >> 30;
    DCHECK_EQ(sizeInGB << 30, size);
    base::UmaHistogramSparse("V8.SandboxReservationSizeGB", sizeInGB);
@@ -175,23 +189,38 @@
 +  record("Mode", static_cast<int>(v8::V8::GetSandboxMode()));
 +  record("HighRetry", trial.retries);
 +  record("Attempts", trial.overflow ? -1 : static_cast<int>(trial.count));
++  auto limit_gib = [](std::optional<rlim_t> limit) {
++    if (!limit)
++      return -1;
++    if (*limit == RLIM_INFINITY)
++      return 0;
++    if (!*limit)
++      return -2;
++    return static_cast<int>(((*limit - 1) >> 30) + 1);
++  };
++  record("AddressLimit", limit_gib(read_trial_limit(RLIMIT_AS)));
++  record("DataLimit", limit_gib(data_after));
++  // Compare the original request in bytes, before rounding for display.
++  // This says nothing about whether the kernel charges the mapping.
++  auto relation = [&](size_t bytes) {
++    if (!data_before || !data_after)
++      return "Unknown";
++    if (*data_before != *data_after)
++      return "Changed";
++    if (*data_after == RLIM_INFINITY)
++      return "Unlimited";
++    if (!*data_after)
++      return "Zero";
++    if (bytes == *data_after)
++      return "Equal";
++    return bytes < *data_after ? "Below" : "Above";
++  };
 +  for (size_t i = 0; i < trial.count; ++i) {
 +    const auto& attempt = trial.attempts[i];
-+    record(std::string(attempt.has_hint ? "Hint." : "NoHint.") +
-+               std::to_string(attempt.request_gib_rounded_up), attempt.error);
-+  }
-+  for (int resource : {RLIMIT_AS, RLIMIT_DATA}) {
-+    struct rlimit limit = {};
-+    int value = -1;
-+    if (getrlimit(resource, &limit) == 0) {
-+      if (limit.rlim_cur == RLIM_INFINITY)
-+        value = 0;
-+      else if (!limit.rlim_cur)
-+        value = -2;
-+      else
-+        value = static_cast<int>(((limit.rlim_cur - 1) >> 30) + 1);
-+    }
-+    record(resource == RLIMIT_AS ? "AddressLimit" : "DataLimit", value);
++    const std::string key = std::string(attempt.has_hint ? "Hint." : "NoHint.") +
++        std::to_string(((attempt.request_bytes - 1) >> 30) + 1);
++    record(key, attempt.error);
++    record(key + ".Data" + relation(attempt.request_bytes), attempt.error);
 +  }
 +#endif
 

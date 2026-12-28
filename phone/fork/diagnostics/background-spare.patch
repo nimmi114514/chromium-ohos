@@ -1,0 +1,174 @@
+--- a/chrome/browser/ui/ohos/execute_command_singleton.cc
++++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
+@@ -23,6 +23,11 @@
+ #include "chrome/browser/performance_manager/policies/phone_tab_discard.h"
+
+ #include "base/auto_reset.h"
++#include "base/feature_list.h"
++#include "base/timer/timer.h"
++#include "content/public/browser/browser_main_runner.h"
++#include "content/public/browser/spare_render_process_host_manager.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #include "base/command_line.h"
+ #include "base/version_info/version_info.h"
+ #include "components/feed/core/v2/public/ntp_feed_content_fetcher.h"
+@@ -1491,6 +1496,106 @@
+   return window && window->GetHost() ? window->GetHost()->GetAcceleratedWidget() : 0;
+ }
+
++BASE_FEATURE(kPhoneForkReleaseSpareOnBackground,
++             base::FEATURE_DISABLED_BY_DEFAULT);
++
++// UI-only. Mission events are per window, and native WINDOW_HIDDEN can
++// arrive separately. A missing event or an ambiguous window vetoes release.
++class PhoneBackgroundSpare {
++ public:
++  void Observe(BrowserWindowInterface* sender, bool background) {
++    settle_.Stop();
++    const int widget = PhoneWidget(sender);
++    std::erase_if(hidden_, [&](const auto& entry) {
++      return !entry.second || entry.second.get() == sender ||
++             entry.first == widget;
++    });
++    if (!background || !widget || sender->IsDeleteScheduled() ||
++        !g_browser_process || g_browser_process->IsShuttingDown() ||
++        content::BrowserMainRunner::ExitedMainMessageLoop()) {
++      return;
++    }
++    hidden_.emplace(widget, sender->GetWeakPtr());
++    auto ids = content::SpareRenderProcessHostManager::Get().GetSpareIds();
++    if (ids.empty()) {
++      return;
++    }
++    // Only recheck once. The delay is never evidence of backgrounding.
++    settle_.Start(FROM_HERE, base::Milliseconds(500),
++                  base::BindOnce(&PhoneBackgroundSpare::Recheck,
++                                 base::Unretained(this), sender->GetWeakPtr(),
++                                 std::move(ids)));
++  }
++
++ private:
++  bool IsBackground(BrowserWindowInterface* browser) const {
++    if (browser->IsDeleteScheduled() ||
++        browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
++      return false;
++    }
++    const auto found = hidden_.find(PhoneWidget(browser));
++    if (found == hidden_.end() || found->second.get() != browser) {
++      return false;
++    }
++    auto* window = browser->GetWindow();
++    auto* profile = browser->GetProfile();
++    auto* tabs = browser->GetTabStripModel();
++    if (!window || window->IsActive() || window->IsVisible() ||
++        !window->IsMinimized() || !profile || profile->ShutdownStarted() ||
++        profile->IsOffTheRecord() || !tabs || tabs->count() == 0) {
++      return false;
++    }
++    for (int i = 0; i < tabs->count(); ++i) {
++      auto* tab = tabs->GetWebContentsAt(i);
++      if (!tab || tab->IsBeingDestroyed() ||
++          tab->GetVisibility() != content::Visibility::HIDDEN ||
++          tab->HasPictureInPictureVideo() ||
++          tab->HasPictureInPictureDocument()) {
++        return false;
++      }
++    }
++    return true;
++  }
++
++  void Recheck(base::WeakPtr<BrowserWindowInterface> sender,
++               std::vector<content::ChildProcessId> ids) {
++    if (!sender || !g_browser_process || g_browser_process->IsShuttingDown() ||
++        !g_browser_process->GetFeatures() ||
++        content::BrowserMainRunner::ExitedMainMessageLoop()) {
++      return;
++    }
++    auto* windows = GlobalBrowserCollection::GetInstance();
++    if (!windows) {
++      return;
++    }
++    bool saw_sender = false;
++    size_t checked = 0;
++    windows->ForEach([&](BrowserWindowInterface* browser) {
++      if (!IsBackground(browser)) {
++        return false;
++      }
++      saw_sender |= sender.get() == browser;
++      ++checked;
++      return true;
++    });
++    if (saw_sender && checked == windows->GetSize()) {
++      content::SpareRenderProcessHostManager::ReleasePhoneBackgroundSpares(ids);
++    }
++  }
++
++  std::map<int, base::WeakPtr<BrowserWindowInterface>> hidden_;
++  base::OneShotTimer settle_;
++};
++
++void ObservePhoneSpareVisibility(BrowserWindowInterface* sender,
++                                 bool background) {
++  if (::ohos::phone_fork::IsPhoneForkBrowser() &&
++      base::FeatureList::IsEnabled(kPhoneForkReleaseSpareOnBackground)) {
++    static base::NoDestructor<PhoneBackgroundSpare> policy;
++    policy->Observe(sender, background);
++  }
++}
++
+ int PhonePageBackground(content::WebContents* contents) {
+   auto color = contents->GetBackgroundColor();
+   return color && SkColorGetA(*color) == 255 ? static_cast<int>(*color & 0xffffff) : -1;
+@@ -7419,6 +7524,7 @@
+           const auto action = param.user_data.substr(split + 1);
+           if (action == "phoneCacheVisibility") {
+             disk_cache::SetPhoneAppBackgrounded(param.url == "background");
++            ObservePhoneSpareVisibility(item, param.url == "background");
+             return false;
+           }
+           if (action == "paintShown") {
+--- a/content/public/browser/spare_render_process_host_manager.h
++++ b/content/public/browser/spare_render_process_host_manager.h
+@@ -29,6 +29,11 @@
+ class CONTENT_EXPORT SpareRenderProcessHostManager {
+  public:
+   static SpareRenderProcessHostManager& Get();
++
++  // Phone fork trial only. A navigation may already have adopted a spare
++  // while application and native window visibility were being reconciled.
++  static void ReleasePhoneBackgroundSpares(
++      const std::vector<ChildProcessId>& expected_ids);
+
+   class Observer : public base::CheckedObserver {
+    public:
+--- a/content/browser/renderer_host/spare_render_process_host_manager_impl.cc
++++ b/content/browser/renderer_host/spare_render_process_host_manager_impl.cc
+@@ -392,6 +392,28 @@
+ // static
+ SpareRenderProcessHostManager& SpareRenderProcessHostManager::Get() {
+   return SpareRenderProcessHostManagerImpl::Get();
++}
++
++// static
++void SpareRenderProcessHostManager::ReleasePhoneBackgroundSpares(
++    const std::vector<ChildProcessId>& expected_ids) {
++  if (!::ohos::phone_fork::IsPhoneForkBrowser() || expected_ids.empty() ||
++      BrowserMainRunner::ExitedMainMessageLoop()) {
++    return;
++  }
++  for (auto it = RenderProcessHost::AllHostsIterator(); !it.IsAtEnd();
++       it.Advance()) {
++    if (it.GetCurrentValue()->VisibleClientCount() > 0) {
++      return;
++    }
++  }
++  auto& manager = SpareRenderProcessHostManagerImpl::Get();
++  // Keep the spare if the service is known to be unable to replace it.
++  // This is a non-blocking snapshot, never a launch or an IPC probe.
++  if (manager.GetSpareIds() == expected_ids &&
++      ::ohos::phone_fork::IsPhoneForkServerConnected()) {
++    manager.CleanupSpares(SpareRendererDispatchResult::kKillAfterBackgrounded);
++  }
+ }
+
+ // static

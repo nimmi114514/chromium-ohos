@@ -20,7 +20,7 @@
  #include "extensions/browser/process_map.h"
  #include "extensions/browser/script_injection_tracker.h"
  #include "extensions/common/constants.h"
-@@ -875,6 +881,114 @@
+@@ -875,6 +881,141 @@
 
  namespace {
 
@@ -37,6 +37,7 @@
 +  int live = 0, spare = 0, worker = 0, visible = 0, empty = 0;
 +  int blank = 0, web = 0, ui = 0, extension = 0, child = 0, cached = 0;
 +  int primary = 0, component = 0, extension_worker = 0, kept_alive = 0;
++  int extension_worker_no_frame = 0, inferred_held = 0;
 +  for (auto it = RenderProcessHost::AllHostsIterator(); !it.IsAtEnd();
 +       it.Advance()) {
 +    auto* host = it.GetCurrentValue();
@@ -50,9 +51,11 @@
 +    ++live;
 +    spare += host->IsSpare();
 +    visible += host->VisibleClientCount() > 0;
-+    empty += host->GetRenderFrameHostCount() == 0;
++    const bool no_frames = host->GetRenderFrameHostCount() == 0;
++    empty += no_frames;
 +    bool has_worker = false;
-+    if (auto* service = host->GetStoragePartition()->GetServiceWorkerContext()) {
++    auto* service = host->GetStoragePartition()->GetServiceWorkerContext();
++    if (service) {
 +      for (const auto& entry : service->GetRunningServiceWorkerInfos()) {
 +        if (entry.second.render_process_id == host->GetID()) {
 +          has_worker = true;
@@ -65,18 +68,39 @@
 +    if (auto* map = extensions::ProcessMap::Get(context)) {
 +      if (const auto* ext = map->GetEnabledExtensionByProcessID(host->GetID())) {
 +        ++extension;
-+        extension_worker += has_worker;
-+        // Count live hosts with at least one recorded keepalive. This does
-+        // not include every source of work, nor imply other hosts are idle.
 +        if (has_worker) {
++          ++extension_worker;
++          // Count all frame hosts, including subframes and cached pages.
++          extension_worker_no_frame += no_frames;
 +          if (auto* manager = extensions::ProcessManager::Get(context)) {
++            const auto& running = service->GetRunningServiceWorkerInfos();
++            const auto tracked =
++                manager->GetServiceWorkersForExtension(ext->id());
++            bool exact = false, inferred = false;
 +            for (const auto& record :
 +                 manager->GetServiceWorkerKeepaliveDataForRecords(ext->id())) {
-+              if (record.worker_id.render_process_id == host->GetID()) {
-+                ++kept_alive;
++              const auto& id = record.worker_id;
++              const auto active = running.find(id.version_id);
++              if (id.render_process_id != host->GetID() ||
++                  active == running.end() ||
++                  active->second.render_process_id != id.render_process_id) {
++                continue;
++              }
++              if (!id.start_token) {
++                // API calls may omit the token. WorkerId equality includes
++                // the thread but ignores the token, so report these apart.
++                inferred |= std::ranges::any_of(tracked, [&](const auto& w) {
++                  return w == id && w.start_token == active->second.token;
++                });
++              } else if (*id.start_token == active->second.token) {
++                exact = true;
 +                break;
 +              }
 +            }
++            // Each host counts at most once. Other sources of work (e.g.
++            // event acknowledgments) are not ProcessManager keepalives.
++            kept_alive += exact;
++            inferred_held += inferred && !exact;
 +          }
 +        }
 +        component += extensions::Manifest::IsComponentLocation(ext->location());
@@ -110,11 +134,14 @@
 +               "empty=%{public}d blank=%{public}d web=%{public}d "
 +               "ui=%{public}d ext=%{public}d child=%{public}d "
 +               "cached=%{public}d primary=%{public}d "
-+               "component=%{public}d extworker=%{public}d held=%{public}d",
++               "component=%{public}d extworker=%{public}d held=%{public}d "
++               "extworker_no_frame=%{public}d extworker_with_frame=%{public}d "
++               "heldinferred=%{public}d",
 +               static_cast<unsigned>(RenderProcessHost::GetMaxRendererProcessCount()),
 +               late, live, spare, worker, visible, empty, blank, web, ui,
 +               extension, child, cached, primary, component, extension_worker,
-+               kept_alive);
++               kept_alive, extension_worker_no_frame,
++               extension_worker - extension_worker_no_frame, inferred_held);
 +}
 +
 +void SchedulePhoneHostSamples() {
@@ -135,7 +162,7 @@
  const char kAIManagerUserDataKey[] = "ai_manager";
 
  #if BUILDFLAG(IS_MAC)
-@@ -1880,6 +1994,7 @@
+@@ -1880,6 +2021,7 @@
 
  void ChromeContentBrowserClient::RenderProcessWillLaunch(
      content::RenderProcessHost* host) {
@@ -184,16 +211,31 @@
    // the process limit.
 --- a/content/browser/renderer_host/spare_render_process_host_manager_impl.cc
 +++ b/content/browser/renderer_host/spare_render_process_host_manager_impl.cc
-@@ -3,6 +3,8 @@
- // found in the LICENSE file.
+@@ -4,12 +4,15 @@
 
  #include "content/browser/renderer_host/spare_render_process_host_manager_impl.h"
-+
-+#include "ohos/adapter/multiprocess/fork_server_ohos.h"
 
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
++
  #include <algorithm>
  #include <optional>
-@@ -400,6 +402,15 @@
+
+ #include "base/byte_size.h"
+ #include "base/check.h"
+ #include "base/debug/dump_without_crashing.h"
++#include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory_coordinator/memory_coordinator_features.h"
+ #include "base/memory_coordinator/utils.h"
+@@ -18,6 +21,7 @@
+ #include "base/no_destructor.h"
+ #include "base/strings/strcat.h"
+ #include "base/system/sys_info.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "components/performance_manager/scenario_api/performance_scenarios.h"
+ #include "content/browser/renderer_host/render_process_host_impl.h"
+ #include "content/browser/site_instance_impl.h"
+@@ -400,6 +404,15 @@
 
  void SpareRenderProcessHostManagerImpl::StartDestroyTimer(
      std::optional<base::TimeDelta> timeout) {
@@ -209,3 +251,406 @@
    if (!timeout) {
      return;
    }
+@@ -455,6 +468,7 @@
+ RenderProcessHost* SpareRenderProcessHostManagerImpl::WarmupSpare(
+     BrowserContext* browser_context,
+     std::optional<base::TimeDelta> timeout) {
++  CancelPhoneSpareRelease();
+   if (delay_timer_) {
+     // If the timeout does not have a value, the delayed creation is no longer
+     // required since we will create the spare renderer here.
+@@ -590,6 +604,7 @@
+     BrowserContext* browser_context,
+     base::TimeDelta delay,
+     std::optional<base::TimeDelta> timeout) {
++  CancelPhoneSpareRelease();
+   delay_timer_ = std::make_unique<base::ElapsedTimer>();
+   deferred_warmup_timer_.Start(
+       FROM_HERE, delay,
+@@ -610,6 +625,7 @@
+     BrowserContext* browser_context,
+     SiteInstanceImpl* site_instance,
+     const ProcessAllocationContext& allocation_context) {
++  CancelPhoneSpareRelease();
+   // Get the StoragePartition for |site_instance|.  Note that this might be
+   // different than the default StoragePartition for |browser_context|.
+   StoragePartition* site_storage =
+@@ -864,6 +880,7 @@
+
+ void SpareRenderProcessHostManagerImpl::CleanupSpares(
+     std::optional<SpareRendererDispatchResult> dispatch_result) {
++  CancelPhoneSpareRelease();
+   std::vector<raw_ptr<RenderProcessHost>> spare_rphs = std::move(spare_rphs_);
+
+   // Stop the destroy timer since it is no longer required.
+@@ -900,6 +917,7 @@
+     return;
+   }
+
++  CancelPhoneSpareRelease();
+   std::vector<raw_ptr<RenderProcessHost>> spares_to_remove;
+   while (spare_rphs_.size() > target_count) {
+     spares_to_remove.push_back(spare_rphs_.back());
+@@ -956,6 +974,7 @@
+ void SpareRenderProcessHostManagerImpl::ReleaseSpare(
+     RenderProcessHost* host,
+     SpareRendererDispatchResult dispatch_result) {
++  CancelPhoneSpareRelease();
+   // Erase while intentionally preserving the order of the other elements.
+   size_t removed = std::erase(spare_rphs_, host);
+   base::UmaHistogramEnumeration(kSpareRendererDispatchResultUmaName,
+@@ -988,6 +1007,9 @@
+     observer.OnSpareRenderProcessHostReady(host);
+   }
+
++  // Let all observers finish and give adoption priority over reclamation.
++  MaybePostPhoneSpareRelease();
++
+   // Now that a spare was just fully initialized, check if we need to start
+   // another.
+   MaybeCreateExtraSpare();
+@@ -1048,6 +1070,97 @@
+   }
+ }
+
++bool SpareRenderProcessHostManagerImpl::CanHandlePhonePressure() const {
++  const auto* feature_list = base::FeatureList::GetInstance();
++  return ::ohos::phone_fork::IsPhoneForkBrowser() &&
++         !BrowserMainRunner::ExitedMainMessageLoop() && feature_list &&
++         !base::FeatureList::IsEnabled(base::kStatefulMemoryPressure) &&
++         !feature_list->IsFeatureOverridden(
++             kKillSpareRenderOnMemoryPressure.name) &&
++         ::ohos::phone_fork::IsPhoneForkServerConnected();
++}
++
++bool SpareRenderProcessHostManagerImpl::ArePhoneSparesUnused() const {
++  for (RenderProcessHost* spare : spare_rphs_) {
++    if (!spare->IsInitializedAndNotDead() || spare->IsDeletingSoon() ||
++        !spare->HostHasNotBeenUsed() || spare->VisibleClientCount() ||
++        spare->GetBrowserContext()->ShutdownStarted()) {
++      return false;
++    }
++  }
++  return true;
++}
++
++bool SpareRenderProcessHostManagerImpl::ArePhoneSparesReady() const {
++  return std::ranges::all_of(spare_rphs_, [](RenderProcessHost* host) {
++    return host->IsReady();
++  });
++}
++
++// One UIAbility warning can overlap a physical-memory sample. Only touch
++// spares still owned by the manager. Never publish an extra global vote.
++void SpareRenderProcessHostManagerImpl::OnPhoneCriticalMemory() {
++  if ((spare_rphs_.empty() && !deferred_warmup_timer_.IsRunning()) ||
++      !CanHandlePhonePressure()) {
++    return;
++  }
++  // A UIAbility warning does not lower memory_limit(). Cancel the old
++  // prewarm even if no host exists yet. A new navigation can still warm up.
++  const bool keep_one =
++      base::FeatureList::IsEnabled(kSpareRPHKeepOneAliveOnMemoryPressure);
++  if (!keep_one && deferred_warmup_timer_.IsRunning()) {
++    deferred_warmup_timer_.Stop();
++    delay_timer_.reset();
++    if (spare_rphs_.empty()) {
++      no_spare_renderer_reason_ = NoSpareRendererReason::kMemoryPressure;
++    }
++  }
++  if (spare_rphs_.empty() || phone_pressure_weak_factory_.HasWeakPtrs() ||
++      !ArePhoneSparesUnused()) {
++    return;
++  }
++  // Remember only this pool, never a host pointer. A process can be
++  // initialized before its IPC channel connects. In that case the existing
++  // RenderProcessReady observer posts the task once all spares are ready.
++  phone_spare_release_ = base::BindOnce(
++      &SpareRenderProcessHostManagerImpl::ReleasePhoneSpares,
++      phone_pressure_weak_factory_.GetWeakPtr(), GetSpareIds(), keep_one);
++  MaybePostPhoneSpareRelease();
++}
++
++void SpareRenderProcessHostManagerImpl::MaybePostPhoneSpareRelease() {
++  if (phone_spare_release_ && ArePhoneSparesReady()) {
++    // A warning can itself arrive inside a readiness observer. Never tear
++    // down its host synchronously or from a nested loop.
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostNonNestableTask(
++        FROM_HERE, std::move(phone_spare_release_));
++  }
++}
++
++void SpareRenderProcessHostManagerImpl::CancelPhoneSpareRelease() {
++  if (phone_pressure_weak_factory_.HasWeakPtrs()) {
++    phone_pressure_weak_factory_.InvalidateWeakPtrs();
++    phone_spare_release_.Reset();
++  }
++}
++
++void SpareRenderProcessHostManagerImpl::ReleasePhoneSpares(
++    std::vector<ChildProcessId> ids,
++    bool keep_one) {
++  phone_pressure_weak_factory_.InvalidateWeakPtrs();
++  if (!CanHandlePhonePressure() || GetSpareIds() != ids ||
++      keep_one != base::FeatureList::IsEnabled(
++                      kSpareRPHKeepOneAliveOnMemoryPressure) ||
++      !ArePhoneSparesUnused() || !ArePhoneSparesReady()) {
++    return;
++  }
++  if (keep_one) {
++    CleanupExtraSpares(SpareRendererDispatchResult::kMemoryPressure);
++  } else {
++    CleanupSpares(SpareRendererDispatchResult::kMemoryPressure);
++  }
++}
++
+ void SpareRenderProcessHostManagerImpl::OnReleaseMemory() {
+   if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+     if (!base::FeatureList::IsEnabled(kKillSpareRenderOnMemoryPressure)) {
+@@ -1063,6 +1176,9 @@
+   }
+
+   if (!base::FeatureList::IsEnabled(kKillSpareRenderOnMemoryPressure)) {
++    if (memory_limit() <= base::MemoryLimit::CriticalPressureThreshold()) {
++      OnPhoneCriticalMemory();
++    }
+     return;
+   }
+
+@@ -1075,6 +1191,12 @@
+ }
+
+ bool SpareRenderProcessHostManagerImpl::ShouldCreateExtraSpare() const {
++  // The UIAbility signal does not lower memory_limit(). Don't append a new
++  // process while the original pool is waiting for its one-shot recheck.
++  if (phone_pressure_weak_factory_.HasWeakPtrs()) {
++    return false;
++  }
++
+   // Check target spare count. This function has the side-effect of
+   // activating the field trial.
+   if (spare_rphs_.size() >= GetTargetSpareRPHCount()) {
+--- a/content/browser/service_worker/service_worker_version.cc
++++ b/content/browser/service_worker/service_worker_version.cc
+@@ -15,6 +15,7 @@
+ #include "base/command_line.h"
+ #include "base/debug/crash_logging.h"
+ #include "base/debug/dump_without_crashing.h"
++#include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/location.h"
+@@ -70,6 +71,7 @@
+ #include "net/base/net_errors.h"
+ #include "net/cookies/site_for_cookies.h"
+ #include "net/http/http_response_headers.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #include "services/network/public/mojom/cross_origin_embedder_policy.mojom.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
+ #include "third_party/blink/public/common/features.h"
+@@ -83,6 +85,13 @@
+
+ namespace content {
+ namespace {
++
++BASE_FEATURE(kPhoneForkRecheckWorkerIdle, base::FEATURE_ENABLED_BY_DEFAULT);
++
++bool IsPhoneForkExtensionWorker(const GURL& url) {
++  return url.SchemeIs("chrome-extension") &&
++         ::ohos::phone_fork::IsPhoneForkBrowser();
++}
+
+ // Timeout for the payment handler connection.
+ constexpr base::TimeDelta kPaymentHandlerTimeout = base::Minutes(20);
+@@ -972,12 +981,28 @@
+     external_request_uuid_to_request_id_.erase(iter);
+     bool ok = FinishRequest(request_id, /*was_handled=*/true);
+
+-    // If an request is finished and there is no other requests, we ask event
+-    // queue to check if idle timeout should be scheduled. Event queue may
+-    // schedule idle timeout if there is no events at the time.
+-    // Also checks running status. Idle timeout is not meaningful if the worker
+-    // is stopping or stopped.
+-    if (ok && !HasWorkInBrowser() &&
++    // Blink can finish install/activate and arm its idle timer before
++    // AddKeepAlive cancels it. If the last external request finishes before
++    // the lifecycle ACK reaches the browser, neither side rearms the timer.
++    bool lifecycle_overlap = false;
++    if (ok && inflight_requests_.size() == 1 && request_timeouts_.size() == 1 &&
++        external_request_uuid_to_request_id_.empty() &&
++        pending_external_requests_.empty() && start_callbacks_.empty() &&
++        warm_up_callbacks_.empty() && !needs_to_be_terminated_asap_ &&
++        running_status() == blink::EmbeddedWorkerStatus::kRunning &&
++        !embedded_worker_->devtools_attached() &&
++        IsPhoneForkExtensionWorker(script_url())) {
++      const auto type = request_timeouts_.begin()->event_type;
++      lifecycle_overlap = type == ServiceWorkerMetrics::EventType::INSTALL ||
++                          type == ServiceWorkerMetrics::EventType::ACTIVATE;
++    }
++    const bool recheck_idle =
++        lifecycle_overlap &&
++        base::FeatureList::IsEnabled(kPhoneForkRecheckWorkerIdle);
++
++    // ClearKeepAlive asks Blink to check its queue. Both the renderer and
++    // OnRequestTermination still have to agree the worker is idle.
++    if (ok && (!HasWorkInBrowser() || recheck_idle) &&
+         running_status() == blink::EmbeddedWorkerStatus::kRunning) {
+       // If SW event queue request termination at this very moment, then SW can
+       // be terminated before waiting for the next idle timeout. Details are
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -400,6 +400,10 @@ target(link_target_type, "renderer") {
+     ]
+   }
+
++  if (is_ohos) {
++    deps += [ "//ohos/adapter:adapter" ]
++  }
++
+   if (is_linux || is_chromeos || is_android || is_ohos) {
+     deps += [ "//sandbox:sandbox_buildflags" ]
+   }
+--- a/content/renderer/renderer_main.cc
++++ b/content/renderer/renderer_main.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include <stddef.h>
++#include <stdlib.h>
+
+ #include <optional>
+ #include <utility>
+@@ -54,6 +55,10 @@
+ #include "mojo/public/cpp/bindings/direct_receiver.h"
+ #include "mojo/public/cpp/bindings/interface_endpoint_client.h"
+ #include "mojo/public/cpp/bindings/mojo_buildflags.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
++#include "sandbox/policy/linux/sandbox_linux.h"
++#include "sandbox/policy/mojom/sandbox.mojom.h"
++#include "sandbox/policy/sandbox_type.h"
+ #include "sandbox/policy/switches.h"
+ #include "services/tracing/public/cpp/trace_startup.h"
+ #include "services/webnn/public/cpp/webnn_sandbox_init.h"
+@@ -240,6 +245,18 @@
+     bool need_sandbox =
+         !command_line.HasSwitch(sandbox::policy::switches::kNoSandbox);
+
++    // A phone fork shares its application identity with the browser. Never
++    // run a web renderer in that process without Chromium's renderer policy.
++    const bool phone_fork_renderer = ::ohos::phone_fork::IsOhosForkChild();
++    if (phone_fork_renderer &&
++        (!need_sandbox ||
++         command_line.HasSwitch(
++             sandbox::policy::switches::kDisableSeccompFilterSandbox) ||
++         sandbox::policy::SandboxTypeFromCommandLine(command_line) !=
++             sandbox::mojom::Sandbox::kRenderer)) {
++      return EXIT_FAILURE;
++    }
++
+     if (!need_sandbox) {
+       // The post-sandbox actions still need to happen at some point.
+       if (client) {
+@@ -253,6 +270,13 @@
+     // TODO(markus): Check if it is OK to remove ifdefs for Windows and Mac.
+     if (need_sandbox) {
+       should_run_loop = platform.EnableSandbox();
++      // Capability flags alone do not confirm installation. Stop before
++      // PostSandboxInitialized, RenderThreadImpl and the renderer run loop.
++      if (phone_fork_renderer &&
++          (!should_run_loop ||
++           !sandbox::policy::SandboxLinux::GetInstance()->seccomp_bpf_started())) {
++        return EXIT_FAILURE;
++      }
+       need_sandbox = false;
+       if (client) {
+         client->PostSandboxInitialized();
+--- a/content/public/browser/spare_render_process_host_manager.h
++++ b/content/public/browser/spare_render_process_host_manager.h
+@@ -80,6 +80,10 @@
+   // Returns a RenderProcessHost if a new one is created.
+   virtual RenderProcessHost* WarmupSpare(BrowserContext* browser_context) = 0;
+
++  // A one-shot OHOS warning. Do not alter the browser's memory limits
++  // or request a tab discard.
++  virtual void OnPhoneCriticalMemory() = 0;
++
+   // Gracefully remove and cleanup all existing spare RenderProcessHosts.
+   virtual void CleanupSparesForTesting() = 0;
+
+--- a/content/browser/renderer_host/spare_render_process_host_manager_impl.h
++++ b/content/browser/renderer_host/spare_render_process_host_manager_impl.h
+@@ -6,10 +6,13 @@
+ #define CONTENT_BROWSER_RENDERER_HOST_SPARE_RENDER_PROCESS_HOST_MANAGER_IMPL_H_
+
+ #include <optional>
++#include <vector>
+
+ #include "base/feature_list.h"
++#include "base/functional/callback.h"
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/memory_coordinator/memory_consumer.h"
+ #include "base/observer_list.h"
+ #include "base/time/time.h"
+@@ -96,6 +99,7 @@
+   RenderProcessHost* WarmupSpare(BrowserContext* browser_context) override;
+   const std::vector<raw_ptr<RenderProcessHost>>& GetSpares() override;
+   std::vector<ChildProcessId> GetSpareIds() override;
++  void OnPhoneCriticalMemory() override;
+   void CleanupSparesForTesting() override;
+   const std::optional<LastSpareRendererCreationInfo>&
+   GetLastSpareRendererCreationInfo() const override;
+@@ -166,6 +170,13 @@
+   bool HasSpareRenderer() { return !spare_rphs_.empty(); }
+
+  private:
++  bool CanHandlePhonePressure() const;
++  bool ArePhoneSparesUnused() const;
++  bool ArePhoneSparesReady() const;
++  void MaybePostPhoneSpareRelease();
++  void CancelPhoneSpareRelease();
++  void ReleasePhoneSpares(std::vector<ChildProcessId> ids, bool keep_one);
++
+   // Release ownership of a spare renderer. Called when the spare has either
+   // been 1) claimed to be used in a navigation or 2) shutdown somewhere else.
+   void ReleaseSpare(RenderProcessHost* host,
+@@ -284,6 +295,12 @@
+       app_status_listener_;
+   bool is_app_backgroud_;
+ #endif
++
++  // Only this one-shot release may use the factory. A live weak pointer
++  // covers both waiting for RenderProcessReady and the posted UI task.
++  base::OnceClosure phone_spare_release_;
++  base::WeakPtrFactory<SpareRenderProcessHostManagerImpl>
++      phone_pressure_weak_factory_{this};
+ };
+
+ }  // namespace content
+--- a/chrome/browser/ui/ohos/execute_command_singleton.cc
++++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
+@@ -34,6 +34,8 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/security_principal.h"
+ #include "content/public/browser/site_instance.h"
++#include "content/public/browser/spare_render_process_host_manager.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #include "chrome/browser/ui/ohos/phone_vault.h"
+ #include "base/json/json_writer.h"
+ #include "base/json/json_reader.h"
+@@ -7447,6 +7449,14 @@
+               paint->Shown(item->GetTabStripModel()->GetActiveWebContents(), param.url);
+             return false;
+           }
++          if (action == "phoneCriticalMemory") {
++            if (param.url == "critical" && !item->IsDeleteScheduled() &&
++                g_browser_process && !g_browser_process->IsShuttingDown() &&
++                ::ohos::phone_fork::IsPhoneForkServerConnected()) {
++              content::SpareRenderProcessHostManager::Get().OnPhoneCriticalMemory();
++            }
++            return false;
++          }
+           if (action == "paintTile") {
+             if (auto* paint = PhonePaint::Get(item->GetProfile()))
+               paint->Tile(item->GetTabStripModel()->GetActiveWebContents(), param.url);

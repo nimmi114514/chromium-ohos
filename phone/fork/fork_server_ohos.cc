@@ -50,6 +50,7 @@ constexpr size_t kMaxParams = 64 * 1024;
 constexpr size_t kMaxChildren = 64;
 constexpr int kRpcTimeoutMs = 5000;
 constexpr auto kKnownDeadWait = std::chrono::milliseconds(2);
+constexpr auto kServerReapGrace = std::chrono::milliseconds(10);
 enum class Operation : uint32_t {
   kHello,
   kLaunch,
@@ -88,7 +89,10 @@ struct ChildProgress {
   std::atomic<uint64_t> value{0};
 };
 ChildProgress* child_progress = nullptr;
-std::atomic<bool> browser_started{false};
+pid_t child_browser_pid = -1;
+enum class ServerState : uint8_t { kNotStarted, kConnected, kDisconnected };
+static_assert(std::atomic<ServerState>::is_always_lock_free);
+std::atomic<ServerState> server_state{ServerState::kNotStarted};
 uint64_t SnapshotProgress(const ChildProgress* progress) {
   return progress->value.load(std::memory_order_relaxed);
 }
@@ -121,6 +125,8 @@ struct Client {
   bool starting = false;
   int socket = -1;
   pid_t server = -1;
+  // Reap only. The one-shot server cannot be started again after disconnect.
+  pid_t pending_reap = -1;
   bool attempted = false;
   std::map<pid_t, OhosForkChildStatus> children;
 };
@@ -143,14 +149,17 @@ bool WaitEvents(int fd, short events, int milliseconds) {
     pollfd descriptor{fd, events, 0};
     int result = poll(&descriptor, 1, left > 0 ? static_cast<int>(left) : 0);
     if (result > 0) {
-      return (descriptor.revents & (events | POLLHUP)) != 0;
-    }
-    if (result == 0) {
-      errno = ETIMEDOUT;
+      if (descriptor.revents & (events | POLLHUP))
+        return true;
+      errno = descriptor.revents & POLLNVAL ? EBADF : EPIPE;
       return false;
     }
-    if (errno != EINTR)
+    if (result < 0 && errno != EINTR)
       return false;
+    if (result < 0 && std::chrono::steady_clock::now() < deadline)
+      continue;
+    errno = ETIMEDOUT;
+    return false;
   }
 }
 
@@ -235,6 +244,38 @@ bool IsSystemTraceMarkerFd(int directory_fd, const char* name, int fd) {
   return false;
 }
 
+// Consume one getdents64 buffer. Do not report a clean descriptor table
+// after an incomplete scan, an unknown entry or a failed close.
+bool CloseInheritedBatch(const char* buffer, size_t size, int directory_fd,
+                         int keep, int& minimum_received_fd) {
+  for (size_t pos = 0; pos < size;) {
+    RawDirent64Header entry;
+    if (size - pos < sizeof(entry))
+      return false;
+    memcpy(&entry, buffer + pos, sizeof(entry));
+    if (entry.d_reclen <= sizeof(entry) || entry.d_reclen > size - pos)
+      return false;
+    const char* name = buffer + pos + sizeof(entry);
+    if (!memchr(name, '\0', entry.d_reclen - sizeof(entry)))
+      return false;
+    pos += entry.d_reclen;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+      continue;
+    int fd = -1;
+    if (!ParseNonNegativeFd(name, &fd))
+      return false;
+    if (fd >= minimum_received_fd)
+      minimum_received_fd = fd + 1;
+    if (fd <= 2 || fd == keep || fd == directory_fd ||
+        IsLoaderRelroFd(directory_fd, name, fd) ||
+        IsSystemTraceMarkerFd(directory_fd, name, fd))
+      continue;
+    if (close(fd) < 0)
+      return false;
+  }
+  return true;
+}
+
 // Close inherited application channels before the server can fork children.
 // Loader and HiTrace caches must retain their original descriptor numbers.
 // Async-signal-safe: uses raw open + SYS_getdents64 without heap allocation.
@@ -258,31 +299,14 @@ bool CloseInheritedFds(int keep, int& minimum_received_fd) {
     }
     if (nread == 0)
       break;
-    long pos = 0;
-    while (pos < nread) {
-      if (pos + static_cast<long>(sizeof(RawDirent64Header)) > nread)
-        break;
-      RawDirent64Header entry_header;
-      memcpy(&entry_header, buffer + pos, sizeof(entry_header));
-      if (entry_header.d_reclen < sizeof(RawDirent64Header) + 1 ||
-          pos + entry_header.d_reclen > nread)
-        break;
-      const char* name = buffer + pos + sizeof(RawDirent64Header);
-      if (name[0] != '.') {
-        int fd = -1;
-        if (ParseNonNegativeFd(name, &fd)) {
-          if (fd >= minimum_received_fd)
-            minimum_received_fd = fd + 1;
-          if (fd > 2 && fd != keep && fd != directory_fd &&
-              !IsLoaderRelroFd(directory_fd, name, fd) &&
-              !IsSystemTraceMarkerFd(directory_fd, name, fd))
-            close(fd);
-        }
-      }
-      pos += entry_header.d_reclen;
+    if (!CloseInheritedBatch(buffer, static_cast<size_t>(nread), directory_fd,
+                             keep, minimum_received_fd)) {
+      close(directory_fd);
+      return false;
     }
   }
-  close(directory_fd);
+  if (close(directory_fd) < 0)
+    return false;
 
   struct rlimit fd_limit = {};
   if (getrlimit(RLIMIT_NOFILE, &fd_limit) == 0 &&
@@ -291,6 +315,36 @@ bool CloseInheritedFds(int keep, int& minimum_received_fd) {
         fd_limit.rlim_cur > 64 ? static_cast<int>(fd_limit.rlim_cur - 32) : 3;
     if (minimum_received_fd > cap)
       minimum_received_fd = cap;
+  }
+  return true;
+}
+
+// Validate the handles actually received over the private socket. Neither
+// renderer nor utility startup needs a directory or a path-only handle.
+bool ValidateLaunchFds(const RequestHeader& header, const FdList& fds) {
+  if (fds.empty() || fds.count > kMaxFds || fds.count != header.fd_count) {
+    errno = EINVAL;
+    return false;
+  }
+  for (size_t i = 0; i < fds.count; ++i) {
+    if (header.destinations[i] < 0) {
+      errno = EINVAL;
+      return false;
+    }
+    for (size_t j = 0; j < i; ++j) {
+      if (header.destinations[i] == header.destinations[j]) {
+        errno = EINVAL;
+        return false;
+      }
+    }
+    int flags = fcntl(fds.data[i], F_GETFL);
+    struct stat st = {};
+    if (flags < 0 || fstat(fds.data[i], &st) < 0)
+      return false;
+    if ((flags & O_PATH) || S_ISDIR(st.st_mode)) {
+      errno = EACCES;
+      return false;
+    }
   }
   return true;
 }
@@ -489,6 +543,14 @@ bool BindLifetime(pid_t parent) {
   return prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == parent;
 }
 
+// Apply only in the single-threaded launch server, before preloading any
+// engine code. All subsequently forked roles and their threads inherit this
+// restriction on privilege gains at exec. The browser retains its own state.
+bool RequireNoNewPrivileges() {
+  return prctl(PR_SET_NO_NEW_PRIVS, 1UL, 0UL, 0UL, 0UL) == 0 &&
+         prctl(PR_GET_NO_NEW_PRIVS, 0UL, 0UL, 0UL, 0UL) == 1;
+}
+
 void ResetSignals() {
   // Reset process lifecycle signals, but leave libc/runtime private signals
   // alone: this is a fork snapshot of loaded system libraries, not an exec.
@@ -504,12 +566,14 @@ void ResetSignals() {
 
 [[noreturn]] void RunChild(int control,
                            pid_t server,
+                           pid_t browser,
                            const char* library,
                            const RequestHeader& header,
                            char* params,
                            const FdList& fds,
                            ChildProgress* progress) {
   child_progress = progress;
+  child_browser_pid = browser;
   ReportOhosForkStage(OhosForkStage::kForked);
   close(control);
   if (!BindLifetime(server))
@@ -576,7 +640,7 @@ bool PreloadEngine(const char* engine_library) {
   int minimum_received_fd = 256;
   // Prune inherited channels before running library constructors, and prune
   // again afterwards to avoid passing newly opened descriptors to children.
-  if (!BindLifetime(browser) ||
+  if (!BindLifetime(browser) || !RequireNoNewPrivileges() ||
       !CloseInheritedFds(socket, minimum_received_fd) ||
       (engine_library && (!PreloadEngine(engine_library) ||
                           !CloseInheritedFds(socket, minimum_received_fd))))
@@ -642,7 +706,8 @@ bool PreloadEngine(const char* engine_library) {
           slot = &child;
           break;
         }
-      if (!ParkReceivedFds(fds, minimum_received_fd)) {
+      if (!ValidateLaunchFds(header, fds) ||
+          !ParkReceivedFds(fds, minimum_received_fd)) {
         // The normal cleanup below closes both parked and remaining FDs.
         reply.error = errno;
       } else if (!slot || !header.bytes) {
@@ -652,7 +717,7 @@ bool PreloadEngine(const char* engine_library) {
         pid_t server = getpid();
         pid_t child = fork();
         if (!child)
-          RunChild(socket, server, library, header, params_buffer, fds,
+          RunChild(socket, server, browser, library, header, params_buffer, fds,
                    slot->progress);
         if (child < 0)
           reply.error = errno;
@@ -715,28 +780,66 @@ bool PreloadEngine(const char* engine_library) {
   _exit(0);
 }
 
+// Called under client.mutex. Only a zero return from waitpid proves that the
+// server is still a live direct child. Never let cleanup mask an RPC error.
+bool PollServer(pid_t& pid) {
+  if (pid <= 0)
+    return false;
+  const int saved_errno = errno;
+  const pid_t result = waitpid(pid, nullptr, WNOHANG);
+  if (result == pid || (result < 0 && errno == ECHILD))
+    pid = -1;
+  errno = saved_errno;
+  return result == 0;
+}
+
 void LoseServer(Client& client) {
+  if (IsPhoneForkBrowser())
+    server_state.store(ServerState::kDisconnected, std::memory_order_release);
   if (client.socket >= 0)
     close(client.socket);
   client.socket = -1;
-  if (client.server > 0) {
-    pid_t owned;
-    do {
-      owned = waitpid(client.server, nullptr, WNOHANG);
-    } while (owned < 0 && errno == EINTR);
-    if (owned == 0)
-      kill(client.server, SIGKILL);
-    // Only our direct server child. Renderers die through PDEATHSIG.
-    while (waitpid(client.server, nullptr, 0) < 0 && errno == EINTR) {
-    }
-    client.server = -1;
-  }
   for (auto& [pid, state] : client.children) {
     if (state.running) {
       state.running = false;
       state.wait_status = -1;
     }
   }
+  if (client.server <= 0)
+    return;
+
+  // SIGKILL need not complete immediately. Both startup and termination
+  // queries can run on UI threads. Leave only a nonblocking reap for later
+  // callers, never another signal or a thread that could outlive the DSO.
+  const int saved_errno = errno;
+  const auto deadline = std::chrono::steady_clock::now() + kServerReapGrace;
+  bool attempted_signal = false;
+  for (;;) {
+    if (PollServer(client.server) && !attempted_signal) {
+      attempted_signal = true;
+      if (kill(client.server, SIGKILL) < 0)
+        break;
+    }
+    if (client.server <= 0 || std::chrono::steady_clock::now() >= deadline)
+      break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  client.pending_reap = client.server;
+  client.server = -1;
+  errno = saved_errno;
+}
+
+// The caller holds the RPC mutex, so this is an idle channel. Detect a dead
+// server without sending another request or consuming any queued data.
+bool ServerConnected(Client& client) {
+  if (client.socket < 0)
+    return false;
+  pollfd control{client.socket, 0, 0};
+  if (poll(&control, 1, 0) <= 0)
+    return true;
+  LoseServer(client);
+  errno = EPIPE;
+  return false;
 }
 
 bool ReadReply(Client& client, Reply& reply) {
@@ -744,11 +847,16 @@ bool ReadReply(Client& client, Reply& reply) {
     return false;
   ssize_t bytes;
   do {
-    bytes = recv(client.socket, &reply, sizeof(reply), MSG_TRUNC);
+    bytes = recv(client.socket, &reply, sizeof(reply), MSG_TRUNC | MSG_DONTWAIT);
   } while (bytes < 0 && errno == EINTR);
-  if (bytes != sizeof(reply) || reply.magic != kMagic ||
-      reply.exited_count > kMaxChildren)
+  if (bytes < 0)
     return false;
+  if (bytes != sizeof(reply) || reply.magic != kMagic ||
+      reply.exited_count > kMaxChildren) {
+    // recv() leaves errno untouched on EOF or a short packet.
+    errno = bytes == 0 ? EPIPE : EPROTO;
+    return false;
+  }
   for (size_t i = 0; i < reply.exited_count; ++i) {
     auto found = client.children.find(reply.exited[i].pid);
     if (found != client.children.end()) {
@@ -845,11 +953,19 @@ const char* OhosForkStageName(uint32_t stage) {
 }
 
 bool IsPhoneForkBrowser() {
-  return browser_started.load(std::memory_order_acquire);
+  return server_state.load(std::memory_order_acquire) != ServerState::kNotStarted;
+}
+
+bool IsPhoneForkServerConnected() {
+  return server_state.load(std::memory_order_acquire) == ServerState::kConnected;
 }
 
 bool IsOhosForkChild() {
   return child_progress != nullptr;
+}
+
+pid_t OhosForkChildBrowserPid() {
+  return child_browser_pid;
 }
 
 bool StartOhosForkServer(const std::string& child_library,
@@ -859,8 +975,9 @@ bool StartOhosForkServer(const std::string& child_library,
   while (client.starting) {
     client.cv.wait(lock);
   }
+  PollServer(client.pending_reap);
   if (client.socket >= 0)
-    return true;
+    return ServerConnected(client);
   if (client.attempted || child_library.empty() || child_library[0] != '/' ||
       (engine_library && !*engine_library)) {
     errno = EINVAL;
@@ -913,7 +1030,7 @@ bool StartOhosForkServer(const std::string& child_library,
   if (!ok)
     errno = error;
   else
-    browser_started.store(true, std::memory_order_release);
+    server_state.store(ServerState::kConnected, std::memory_order_release);
   return ok;
 }
 
@@ -923,6 +1040,7 @@ void StopOhosForkServer() {
   while (client.starting) {
     client.cv.wait(lock);
   }
+  PollServer(client.pending_reap);
   if (client.socket < 0)
     return;
   RequestHeader header;
@@ -934,11 +1052,9 @@ void StopOhosForkServer() {
     const auto until =
         std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (std::chrono::steady_clock::now() < until) {
-      pid_t result = waitpid(client.server, nullptr, WNOHANG);
-      if (result == client.server || (result < 0 && errno == ECHILD)) {
-        client.server = -1;
+      PollServer(client.server);
+      if (client.server <= 0)
         break;
-      }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
   }
@@ -948,7 +1064,8 @@ void StopOhosForkServer() {
 bool IsOhosForkServerStarted() {
   Client& client = GetClient();
   std::lock_guard<std::mutex> lock(client.mutex);
-  return client.socket >= 0;
+  PollServer(client.pending_reap);
+  return ServerConnected(client);
 }
 
 pid_t LaunchOhosForkChild(const std::string& encoded_params,
@@ -979,6 +1096,7 @@ pid_t LaunchOhosForkChild(const std::string& encoded_params,
   }
   Client& client = GetClient();
   std::lock_guard<std::mutex> lock(client.mutex);
+  PollServer(client.pending_reap);
   Reply reply;
   if (!Rpc(client, header, encoded_params.data(), sources, fds.size(), reply) ||
       reply.pid <= 0)
@@ -991,6 +1109,7 @@ pid_t LaunchOhosForkChild(const std::string& encoded_params,
 std::optional<OhosForkChildStatus> GetOhosForkChildStatus(pid_t pid) {
   Client& client = GetClient();
   std::lock_guard<std::mutex> lock(client.mutex);
+  PollServer(client.pending_reap);
   auto found = client.children.find(pid);
   if (found == client.children.end())
     return std::nullopt;
@@ -1009,6 +1128,7 @@ static std::optional<bool> SignalOhosForkChildImpl(pid_t pid,
                                                   Operation operation) {
   Client& client = GetClient();
   std::lock_guard<std::mutex> lock(client.mutex);
+  PollServer(client.pending_reap);
   auto found = client.children.find(pid);
   if (found == client.children.end())
     return std::nullopt;

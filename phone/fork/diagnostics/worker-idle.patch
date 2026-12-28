@@ -1,0 +1,73 @@
+--- a/content/browser/service_worker/service_worker_version.cc
++++ b/content/browser/service_worker/service_worker_version.cc
+@@ -677,6 +677,15 @@
+
+   // Determine if the worker can be terminated.
+   bool will_be_terminated = !has_stale_keepalive_sequence_number && HasNoWork();
++  if (IsPhoneForkExtensionWorker(script_url())) {
++    // Stale sequence, DevTools, external work, other work, or idle.
++    const int state = has_stale_keepalive_sequence_number ? 1
++                      : embedded_worker_->devtools_attached() ? 2
++                      : !external_request_uuid_to_request_id_.empty() ? 3
++                      : HasWorkInBrowser() ? 4
++                                           : 5;
++    base::UmaHistogramExactLinear("Memory.OhosTrial.Worker.StopCheck", state, 6);
++  }
+   if (embedded_worker_->devtools_attached()) {
+     // Basically the service worker won't be terminated if DevTools is attached.
+     // But when activation is happening and this worker needs to be terminated
+@@ -999,6 +1008,21 @@
+     const bool recheck_idle =
+         lifecycle_overlap &&
+         base::FeatureList::IsEnabled(kPhoneForkRecheckWorkerIdle);
++
++    if (ok && running_status() == blink::EmbeddedWorkerStatus::kRunning &&
++        external_request_uuid_to_request_id_.empty() &&
++        IsPhoneForkExtensionWorker(script_url())) {
++      // 1 = normal clear, 2/3 = install/activate overlap, 4 = other work.
++      int stage = HasWorkInBrowser() ? 4 : 1;
++      if (lifecycle_overlap) {
++        const auto type = request_timeouts_.begin()->event_type;
++        stage = type == ServiceWorkerMetrics::EventType::INSTALL ? 2 : 3;
++        base::UmaHistogramBoolean("Memory.OhosTrial.Worker.Recheck",
++                                  recheck_idle);
++      }
++      base::UmaHistogramExactLinear("Memory.OhosTrial.Worker.LastExternal",
++                                    stage, 5);
++    }
+
+     // ClearKeepAlive asks Blink to check its queue. Both the renderer and
+     // OnRequestTermination still have to agree the worker is idle.
+@@ -1632,6 +1656,32 @@
+     bool new_has_hid_event_handlers,
+     bool new_has_usb_event_handlers) {
+   DCHECK_EQ(blink::EmbeddedWorkerStatus::kRunning, running_status());
++
++  if (IsPhoneForkExtensionWorker(script_url())) {
++    base::UmaHistogramBoolean("Memory.OhosTrial.Worker.Started", true);
++    // A version may start again before this one-shot sample. Neither keep it
++    // alive nor attribute the new run to the old one. Never log the token.
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](base::WeakPtr<ServiceWorkerVersion> self,
++               std::optional<blink::ServiceWorkerToken> token) {
++              int sample = 0;
++              if (self && token && self->start_worker_token_ == token &&
++                  self->running_status() == blink::EmbeddedWorkerStatus::kRunning) {
++                sample = self->embedded_worker_->devtools_attached() ? 1
++                         : !self->external_request_uuid_to_request_id_.empty() ? 2
++                         : !self->pending_external_requests_.empty() ? 3
++                         : self->HasWorkInBrowser() ? 4
++                         : self->worker_is_idle_on_renderer_ ? 5
++                                                              : 6;
++              }
++              base::UmaHistogramExactLinear("Memory.OhosTrial.Worker.At45s",
++                                            sample, 7);
++            },
++            weak_factory_.GetWeakPtr(), start_worker_token_),
++        base::Seconds(45));
++  }
+
+   // TODO(falken): This maps kAbruptCompletion to kErrorScriptEvaluated, which
+   // most start callbacks will consider to be a failure. But the worker thread

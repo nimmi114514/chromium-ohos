@@ -1,0 +1,105 @@
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -5388,22 +5388,30 @@
+   return false;
+ }
+
+-// static
+-RenderProcessHost* RenderProcessHostImpl::GetExistingProcessHost(
+-    SiteInstanceImpl* site_instance) {
++namespace {
++
++BASE_FEATURE(kPhoneForkBalanceRendererFrames, base::FEATURE_DISABLED_BY_DEFAULT);
++
++// Diagnostic trial restricted to the process-limit fallback. Keep Chromium's
++// suitability checks, spare handling and random choice among ties. Frame
++// counts include subframes and cached documents and do not estimate CPU.
++RenderProcessHost* PickSuitableExistingHost(SiteInstanceImpl* site_instance,
++                                             bool measure_balance) {
+   TRACE_EVENT("navigation", "RenderProcessHostImpl::GetExistingProcessHost",
+               ChromeTrackEvent::kSiteInstance, site_instance);
+   // First figure out which existing renderers we can use.
+   std::vector<RenderProcessHost*> suitable_renderers;
+   suitable_renderers.reserve(RenderProcessHostImpl::GetCount());
+
+-  for (iterator iter(AllHostsIterator()); !iter.IsAtEnd(); iter.Advance()) {
++  for (auto iter = RenderProcessHost::AllHostsIterator(); !iter.IsAtEnd();
++       iter.Advance()) {
+     // The spare RenderProcessHost will have been considered by this point.
+     // Ensure it is not added to the collection of suitable renderers.
+     if (iter.GetCurrentValue()->IsSpare()) {
+       continue;
+     }
+-    if (MayReuseAndIsSuitable(iter.GetCurrentValue(), site_instance))
++    if (RenderProcessHostImpl::MayReuseAndIsSuitable(iter.GetCurrentValue(),
++                                                    site_instance))
+       suitable_renderers.push_back(iter.GetCurrentValue());
+   }
+
+@@ -5411,12 +5419,47 @@
+                << " suitable process hosts out of "
+                << RenderProcessHostImpl::GetCount() << ".";
+
++  if (measure_balance && suitable_renderers.size() > 1 &&
++      std::ranges::all_of(suitable_renderers, [](RenderProcessHost* host) {
++        return host->IsInitializedAndNotDead();
++      })) {
++    int smallest = suitable_renderers.front()->GetRenderFrameHostCount();
++    int largest = smallest;
++    for (auto* host : suitable_renderers) {
++      const int frames = host->GetRenderFrameHostCount();
++      smallest = std::min(smallest, frames);
++      largest = std::max(largest, frames);
++    }
++    base::UmaHistogramCounts100("Memory.OhosTrial.ReuseChoices",
++                                static_cast<int>(suitable_renderers.size()));
++    base::UmaHistogramExactLinear("Memory.OhosTrial.ReuseSpread",
++                                  std::min(largest - smallest, 32), 33);
++    if (base::FeatureList::IsEnabled(kPhoneForkBalanceRendererFrames)) {
++      std::erase_if(suitable_renderers, [smallest](RenderProcessHost* host) {
++        return host->GetRenderFrameHostCount() > smallest;
++      });
++    }
++    auto* chosen = base::RandomChoice(suitable_renderers);
++    base::UmaHistogramExactLinear(
++        "Memory.OhosTrial.ReuseAboveMinimum",
++        std::min(chosen->GetRenderFrameHostCount() - smallest, 32), 33);
++    return chosen;
++  }
++
+   // Now pick a random suitable renderer, if we have any.
+   if (!suitable_renderers.empty()) {
+     return base::RandomChoice(suitable_renderers);
+   }
+
+   return nullptr;
++}
++
++}  // namespace
++
++// static
++RenderProcessHost* RenderProcessHostImpl::GetExistingProcessHost(
++    SiteInstanceImpl* site_instance) {
++  return PickSuitableExistingHost(site_instance, false);
+ }
+
+ // static
+@@ -5571,7 +5614,17 @@
+   // If not (or if none found), see if the process limit was reached, in which
+   // case an existing process should be used if possible."
+   if (!render_process_host && IsProcessLimitReached()) {
+-    render_process_host = GetExistingProcessHost(site_instance);
++    const bool ordinary_page =
++        ::ohos::phone_fork::IsPhoneForkBrowser() &&
++        !browser_context->IsOffTheRecord() && !site_instance->is_for_service_worker() &&
++        !site_info.IsGuest() && !site_info.is_pdf() &&
++        (site_info.is_empty() || site_info.site_url().SchemeIsHTTPOrHTTPS()) &&
++        (allocation_context.source == ProcessAllocationSource::kRFHInitRoot ||
++         (allocation_context.source == ProcessAllocationSource::kNavigationRequest &&
++          allocation_context.navigation_context &&
++          allocation_context.navigation_context->is_outermost_main_frame &&
++          !allocation_context.navigation_context->requires_new_process_for_coop));
++    render_process_host = PickSuitableExistingHost(site_instance, ordinary_page);
+     if (render_process_host) {
+       site_instance->set_process_assignment(
+           SiteInstanceProcessAssignment::REUSED_EXISTING_PROCESS);

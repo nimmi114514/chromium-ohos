@@ -1,0 +1,36 @@
+--- a/ohos/adapter/multiprocess/native_child_process/native_child_process_main.cc
++++ b/ohos/adapter/multiprocess/native_child_process/native_child_process_main.cc
+@@ -39,7 +39,6 @@
+ #include "ohos/adapter/common/logging.h"
+ #include "ohos/adapter/common/trace.h"
+ #include "ohos/adapter/multiprocess/app_spawn_communication.h"
+-#include "ohos/adapter/multiprocess/command_line/command_line_helper.h"
+ #include "ohos/adapter/web_entry/web_entry.h"
+
+ using namespace std::chrono_literals;
+@@ -78,21 +77,14 @@
+   {
+     TRACE_EVENT_0("ChildMain");
+   }
+-  LOGD("[ChildProcess] ChildMain %{public}s", args.entryParams);
+-  std::vector<std::string> commandlines =
+-      CommandLineHelper::Split(args.entryParams);
+-  if (commandlines.size() == 0) {
+-    return;
+-  }
+-  for (const auto& commandline : commandlines) {
+-    LOGD("[ChildProcess] ChildMain %{public}s", commandline.c_str());
+-  }
+   std::vector<std::string> commands;
+   std::vector<std::pair<int32_t, int32_t>> fds;
+   NativeChildProcessArgsWrapper::Parse(args, commands, fds);
++  if (commands.empty())
++    return;
+   AppSpawnCommunication::SetFdIdsRemap(fds);
+-  FixInitClientFdForCrashDumpHandler(commandlines, fds);
++  FixInitClientFdForCrashDumpHandler(commands, fds);
+   int ret = web_entry::RunIsolateProcessType(ProcessType::kRenderProcess,
+-                                             commandlines);
++                                             commands);
+   LOGI("[ChildProcess] ChildMain exited with return: %{public}d", ret);
+ }

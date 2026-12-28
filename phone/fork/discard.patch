@@ -111,14 +111,15 @@
 
  #if BUILDFLAG(IS_ANDROID)
  #include "base/android/device_info.h"
-@@ -440,6 +444,28 @@
+@@ -440,6 +444,30 @@
                                   CanDiscardResult::kProtected);
    }
 
-+  // Urgent discards bypass the phone's proactive scan. Preserve transient
-+  // tab state before the helper marks a discard attempt. POST is identified
-+  // by method even when the body is empty. Leave ordinary GETs eligible.
-+  if (discard_reason == DiscardReason::URGENT &&
++  // Both urgent discards and Memory Saver bypass the phone's scan. Protect
++  // transient state here, including the document being serialized. Keep
++  // ordinary downloads independent of unrelated tabs under pressure.
++  if ((discard_reason == DiscardReason::URGENT ||
++       discard_reason == DiscardReason::PROACTIVE) &&
 +      result == CanDiscardResult::kEligible &&
 +      ::ohos::phone_fork::IsPhoneForkBrowser()) {
 +    if (auto* contents = page_node->GetWebContents().get()) {
@@ -129,7 +130,8 @@
 +          (pending && pending->GetHasPostData()) ||
 +          // A renderer-initiated POST can still have a pending GET entry.
 +          contents->HasUncommittedNavigationInPrimaryMainFrame() ||
-+          chrome::IsProtectedPhoneTab(contents)) {
++          chrome::IsProtectedPhoneTab(contents) ||
++          chrome::IsSavingPhonePage(contents)) {
 +        add_reason_and_update_result(
 +            CannotDiscardReason::kPhoneNonRestorableState,
 +            CanDiscardResult::kProtected);
@@ -337,15 +339,69 @@
  }  // namespace
 --- a/content/browser/browser_interface_binders.cc
 +++ b/content/browser/browser_interface_binders.cc
-@@ -118,6 +118,7 @@
+@@ -5,6 +5,7 @@
+ #include "content/browser/browser_interface_binders.h"
+
+ #include <concepts>
++#include <memory>
+
+ #include "base/check_op.h"
+ #include "base/command_line.h"
+@@ -117,7 +118,9 @@
+ #include "mojo/public/cpp/bindings/binder_map.h"
  #include "mojo/public/cpp/bindings/message.h"
  #include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "mojo/public/cpp/bindings/receiver_set.h"
  #include "net/base/features.h"
 +#include "ohos/adapter/multiprocess/fork_server_ohos.h"
  #include "services/device/public/cpp/compute_pressure/buildflags.h"
  #include "services/device/public/cpp/device_features.h"
  #include "services/device/public/mojom/battery_monitor.mojom.h"
-@@ -1561,9 +1562,22 @@
+@@ -128,6 +131,7 @@
+ #include "services/network/public/cpp/features.h"
+ #include "services/network/public/cpp/is_potentially_trustworthy.h"
+ #include "services/network/public/cpp/network_service_buildflags.h"
++#include "services/network/public/cpp/phone_worker_requests.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
+ #include "services/network/public/mojom/restricted_cookie_manager.mojom.h"
+ #include "services/shape_detection/public/mojom/barcodedetection_provider.mojom.h"
+@@ -285,6 +289,35 @@
+
+ namespace {
+
++// Owned by just this worker's broker. Neither an origin nor a renderer-supplied
++// ID can select which worker is protected from proactive discard.
++class PhoneWorkerWrites {
++ public:
++  template <typename Host>
++  static void Register(Host* host, mojo::BinderMap* map) {
++    map->Add<blink::mojom::ObservedFeature>(base::BindRepeating(
++        &PhoneWorkerWrites::Observe<Host>, std::make_unique<PhoneWorkerWrites>(),
++        base::Unretained(host)));
++  }
++
++ private:
++  template <typename Host>
++  void Observe(Host* host,
++               mojo::PendingReceiver<blink::mojom::ObservedFeature> receiver) {
++    // The broker is constructed before the host's factory ID. Resolve the ID
++    // here, when the worker actually asks for the write lifetime pipe.
++    auto write = network::TrackPhoneWorkerWrite(host->network_restrictions_id());
++    if (write) {
++      writes_.Add(nullptr, std::move(receiver), std::move(write));
++    }
++  }
++
++  // A pipe closure releases its own count. Destroying the broker drops every
++  // remaining pipe even if a renderer keeps its endpoint alive.
++  mojo::ReceiverSet<blink::mojom::ObservedFeature, base::ScopedClosureRunner>
++      writes_;
++};
++
+ void BindBarcodeDetectionProvider(
+     mojo::PendingReceiver<shape_detection::mojom::BarcodeDetectionProvider>
+         receiver) {
+@@ -1561,9 +1594,23 @@
 
  void PopulateDedicatedWorkerBinders(DedicatedWorkerHost* host,
                                      mojo::BinderMap* map) {
@@ -356,6 +412,7 @@
 +  // Use the document's existing observer so overlapping frame and worker
 +  // Web Locks are counted together. The broker owns this binder map.
 +  if (::ohos::phone_fork::IsPhoneForkBrowser()) {
++    PhoneWorkerWrites::Register(host, map);
 +    map->Add<blink::mojom::FeatureObserver>(base::BindRepeating(
 +        [](DedicatedWorkerHost* worker,
 +           mojo::PendingReceiver<blink::mojom::FeatureObserver> receiver) {
@@ -371,3 +428,537 @@
 
    // static binders
    map->Add<shape_detection::mojom::BarcodeDetectionProvider>(
+@@ -1716,6 +1763,9 @@
+ }
+
+ void PopulateSharedWorkerBinders(SharedWorkerHost* host, mojo::BinderMap* map) {
++  if (::ohos::phone_fork::IsPhoneForkBrowser()) {
++    PhoneWorkerWrites::Register(host, map);
++  }
+   // Do nothing for interfaces that the renderer might request, but doesn't
+   // always expect to be bound.
+   map->Add<blink::mojom::FeatureObserver>(base::DoNothing());
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -4,6 +4,7 @@
+
+ #include "chrome/browser/download/chrome_download_manager_delegate.h"
+
++#include "chrome/browser/performance_manager/policies/phone_tab_discard.h"
+ #include "chrome/browser/ui/ohos/phone_browser.h"
+
+ #include <algorithm>
+@@ -96,6 +97,9 @@
+ #include "content/public/browser/download_item_utils.h"
+ #include "content/public/browser/download_manager.h"
+ #include "content/public/browser/page_navigator.h"
++#include "content/public/browser/page_user_data.h"
++#include "content/public/browser/web_contents.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #include "content/public/browser/service_process_host.h"
+ #include "content/public/common/buildflags.h"
+ #include "content/public/common/origin_util.h"
+@@ -1352,6 +1356,46 @@
+
+ #if BUILDFLAG(IS_OHOS)
+ namespace {
++// The UI reply owns the save until handing it to the DownloadItem's
++// PhoneSaveTarget. Failed reservations and dropped callbacks release it too.
++// Keep the lock on the document, never on the tab after navigation.
++class PhoneSaveActivity : public content::PageUserData<PhoneSaveActivity> {
++ public:
++  static base::ScopedClosureRunner Begin(content::WebContents* contents) {
++    if (!::ohos::phone_fork::IsPhoneForkBrowser())
++      return {};
++    auto* data = GetOrCreateForPage(contents->GetPrimaryPage());
++    if (!data)
++      return {};
++    ++data->active_;
++    return base::ScopedClosureRunner(base::BindOnce(
++        &PhoneSaveActivity::Finish, data->weak_factory_.GetWeakPtr()));
++  }
++
++  bool active() const { return active_ != 0; }
++
++  // Only the current scan needs a notification, even for overlapping saves.
++  void Watch(base::OnceClosure callback) {
++    if (active())
++      finished_ = std::move(callback);
++  }
++
++ private:
++  friend PageUserData;
++  explicit PhoneSaveActivity(content::Page& page) : PageUserData(page) {}
++  PAGE_USER_DATA_KEY_DECL();
++
++  void Finish() {
++    if (--active_ == 0 && finished_)
++      std::move(finished_).Run();
++  }
++
++  size_t active_ = 0;
++  base::OnceClosure finished_;
++  base::WeakPtrFactory<PhoneSaveActivity> weak_factory_{this};
++};
++PAGE_USER_DATA_KEY_IMPL(PhoneSaveActivity);
++
+ // Keep ownership of the empty reservation until the save package has finished.
+ // Exclusive creation prevents concurrent saves from selecting the same name.
+ class PhoneSaveTarget : public base::SupportsUserData::Data,
+@@ -1379,13 +1423,15 @@
+     }
+     item->RemoveObserver(this);
+     item->RemoveUserData(&kKey);
+   }
+   static void Track(base::WeakPtr<BrowserWindowInterface> browser,
+                     std::unique_ptr<PhoneSaveTarget> target,
++                    base::ScopedClosureRunner activity,
+                     download::DownloadItem* item) {
++    target->activity_ = std::move(activity);
+     target->browser_ = std::move(browser);
+     auto* observer = target.get();
+     item->SetUserData(&kKey, std::move(target));
+     item->AddObserver(observer);
+     observer->OnDownloadUpdated(item);
+   }
+@@ -1403,15 +1449,27 @@
+         return nullptr;
+     }
+   }
+  private:
+   static inline constexpr char kKey = 0;
+   base::WeakPtr<BrowserWindowInterface> browser_;
++  base::ScopedClosureRunner activity_;
+   base::FilePath path_;
+ };
+ }  // namespace
++
++bool chrome::IsSavingPhonePage(content::WebContents* contents) {
++  auto* data = PhoneSaveActivity::GetForPage(contents->GetPrimaryPage());
++  return data && data->active();
++}
++
++void chrome::WatchPendingPhonePageSave(content::WebContents* contents,
++                                       base::OnceClosure callback) {
++  if (auto* data = PhoneSaveActivity::GetForPage(contents->GetPrimaryPage()))
++    data->Watch(std::move(callback));
++}
+ #endif
+
+ void ChromeDownloadManagerDelegate::ChooseSavePath(
+     content::WebContents* web_contents,
+     const base::FilePath& suggested_path,
+     const base::FilePath::StringType& default_extension,
+@@ -1426,24 +1484,27 @@
+       filename = filename.ReplaceExtension(FILE_PATH_LITERAL("mhtml"));
+     const auto path = download_prefs_->DownloadPath().Append(filename);
+     base::ThreadPool::PostTaskAndReplyWithResult(
+         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+         base::BindOnce(&PhoneSaveTarget::Reserve, path),
+         base::BindOnce([](bool archive, base::WeakPtr<BrowserWindowInterface> browser,
++                          base::ScopedClosureRunner activity,
+                           content::SavePackagePathPickedCallback reply,
+                           std::unique_ptr<PhoneSaveTarget> target) {
+           if (!target) {
+             chrome::NotifyPhonePageSave(browser.get(), "failed");
+             return;
+           }
+           content::SavePackagePathPickedParams params;
+           params.file_path = target->path();
+           params.save_type = archive ? content::SAVE_PAGE_TYPE_AS_MHTML : content::SAVE_PAGE_TYPE_AS_ONLY_HTML;
+           std::move(reply).Run(std::move(params),
+-              base::BindOnce(&PhoneSaveTarget::Track, std::move(browser), std::move(target)));
+-        }, can_save_as_complete, browser ? browser->GetWeakPtr() : nullptr, std::move(callback)));
++              base::BindOnce(&PhoneSaveTarget::Track, std::move(browser),
++                             std::move(target), std::move(activity)));
++        }, can_save_as_complete, browser ? browser->GetWeakPtr() : nullptr,
++           PhoneSaveActivity::Begin(web_contents), std::move(callback)));
+     return;
+   }
+ #endif
+ #if BUILDFLAG(IS_ANDROID)
+   if (!web_contents) {
+     return;
+--- /dev/null
++++ b/services/network/public/cpp/phone_worker_requests.h
+@@ -0,0 +1,36 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef SERVICES_NETWORK_PUBLIC_CPP_PHONE_WORKER_REQUESTS_H_
++#define SERVICES_NETWORK_PUBLIC_CPP_PHONE_WORKER_REQUESTS_H_
++
++#include "base/component_export.h"
++#include "base/containers/flat_set.h"
++#include "base/functional/callback_helpers.h"
++#include "base/time/time.h"
++#include "base/unguessable_token.h"
++
++namespace network {
++
++// The phone fork runs the network service in the browser. Associate the host's
++// private factory ID with its worker token without storing URLs or body data.
++// These counts are a hint for proactive discard only, never an access check.
++COMPONENT_EXPORT(NETWORK_CPP)
++void RegisterPhoneWorker(const base::UnguessableToken& factory_id,
++                         const base::UnguessableToken& worker);
++COMPONENT_EXPORT(NETWORK_CPP)
++void UnregisterPhoneWorker(const base::UnguessableToken& factory_id);
++
++// Empty for a non-worker factory. Keep the result until completion or teardown.
++COMPONENT_EXPORT(NETWORK_CPP)
++base::ScopedClosureRunner TrackPhoneWorkerWrite(
++    const base::UnguessableToken& factory_id);
++
++COMPONENT_EXPORT(NETWORK_CPP)
++base::flat_set<base::UnguessableToken> GetBusyPhoneWorkerTokens(
++    base::TimeDelta grace);
++
++}  // namespace network
++
++#endif  // SERVICES_NETWORK_PUBLIC_CPP_PHONE_WORKER_REQUESTS_H_
+--- /dev/null
++++ b/services/network/public/cpp/phone_worker_requests.cc
+@@ -0,0 +1,93 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "services/network/public/cpp/phone_worker_requests.h"
++
++#include <cstddef>
++#include <map>
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
++#include "base/thread_annotations.h"
++
++namespace network {
++namespace {
++
++struct Activity {
++  base::UnguessableToken worker;
++  size_t pending = 0;
++  base::TimeTicks last_write;
++};
++
++// Worker hosts are registered on UI. A loader may outlive its host on IO.
++// Neither the entry nor its close callback owns any host or loader pointer.
++struct Registry {
++  base::Lock lock;
++  std::map<base::UnguessableToken, Activity> workers GUARDED_BY(lock);
++};
++
++Registry& GetRegistry() {
++  static base::NoDestructor<Registry> instance;
++  return *instance;
++}
++
++void FinishWrite(const base::UnguessableToken& factory_id) {
++  auto& registry = GetRegistry();
++  base::AutoLock guard(registry.lock);
++  auto it = registry.workers.find(factory_id);
++  if (it != registry.workers.end() && --it->second.pending == 0) {
++    it->second.last_write = base::TimeTicks::Now();
++  }
++}
++
++}  // namespace
++
++void RegisterPhoneWorker(const base::UnguessableToken& factory_id,
++                         const base::UnguessableToken& worker) {
++  auto& registry = GetRegistry();
++  base::AutoLock guard(registry.lock);
++  registry.workers.try_emplace(factory_id, Activity{.worker = worker});
++}
++
++void UnregisterPhoneWorker(const base::UnguessableToken& factory_id) {
++  auto& registry = GetRegistry();
++  base::AutoLock guard(registry.lock);
++  registry.workers.erase(factory_id);
++}
++
++base::ScopedClosureRunner TrackPhoneWorkerWrite(
++    const base::UnguessableToken& factory_id) {
++  auto& registry = GetRegistry();
++  {
++    base::AutoLock guard(registry.lock);
++    auto it = registry.workers.find(factory_id);
++    if (it == registry.workers.end()) {
++      return {};
++    }
++    ++it->second.pending;
++  }
++  return base::ScopedClosureRunner(base::BindOnce(&FinishWrite, factory_id));
++}
++
++base::flat_set<base::UnguessableToken> GetBusyPhoneWorkerTokens(
++    base::TimeDelta grace) {
++  std::vector<base::UnguessableToken> busy;
++  auto& registry = GetRegistry();
++  {
++    base::AutoLock guard(registry.lock);
++    const auto now = base::TimeTicks::Now();
++    for (const auto& [id, activity] : registry.workers) {
++      if (activity.pending || (!activity.last_write.is_null() &&
++                               now - activity.last_write < grace)) {
++        busy.push_back(activity.worker);
++      }
++    }
++  }
++  return base::flat_set<base::UnguessableToken>(std::move(busy));
++}
++
++}  // namespace network
+--- a/services/network/public/cpp/BUILD.gn
++++ b/services/network/public/cpp/BUILD.gn
+@@ -137,6 +137,8 @@
+     "origin_agent_cluster_parser.h",
+     "parsed_headers.cc",
+     "parsed_headers.h",
++    "phone_worker_requests.cc",
++    "phone_worker_requests.h",
+     "record_ontransfersizeupdate_utils.h",
+     "request_destination.cc",
+     "request_destination.h",
+--- a/content/browser/worker_host/dedicated_worker_host.cc
++++ b/content/browser/worker_host/dedicated_worker_host.cc
+@@ -60,7 +60,9 @@
+ #include "services/metrics/public/cpp/ukm_source_id.h"
+ #include "services/network/public/cpp/cross_origin_embedder_policy.h"
+ #include "services/network/public/cpp/document_isolation_policy.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #include "services/network/public/cpp/is_potentially_trustworthy.h"
++#include "services/network/public/cpp/phone_worker_requests.h"
+ #include "services/network/public/mojom/blocked_by_response_reason.mojom.h"
+ #include "services/network/public/mojom/fetch_api.mojom.h"
+ #include "storage/browser/blob/blob_url_store_impl.h"
+@@ -135,6 +137,9 @@
+
+   scoped_process_host_observation_.Observe(worker_process_host_.get());
+
++  if (::ohos::phone_fork::IsPhoneForkBrowser()) {
++    network::RegisterPhoneWorker(network_restrictions_id_, token_.value());
++  }
+   service_->NotifyWorkerCreated(this);
+
+   auto* ancestor_render_frame_host = GetAncestorRenderFrameHost();
+@@ -146,6 +151,10 @@
+ }
+
+ DedicatedWorkerHost::~DedicatedWorkerHost() {
++  if (::ohos::phone_fork::IsPhoneForkBrowser()) {
++    network::UnregisterPhoneWorker(network_restrictions_id_);
++  }
++
+   // This function is known to be heap allocation heavy and performance
+   // critical. Extra memory safety checks can introduce regression
+   // (https://crbug.com/414710225) and these are disabled here.
+--- a/content/browser/worker_host/shared_worker_host.cc
++++ b/content/browser/worker_host/shared_worker_host.cc
+@@ -55,7 +55,9 @@
+ #include "services/metrics/public/cpp/ukm_source_id.h"
+ #include "services/network/public/cpp/cross_origin_embedder_policy.h"
+ #include "services/network/public/cpp/document_isolation_policy.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
+ #include "services/network/public/cpp/is_potentially_trustworthy.h"
++#include "services/network/public/cpp/phone_worker_requests.h"
+ #include "services/network/public/mojom/client_security_state.mojom-shared.h"
+ #include "services/network/public/mojom/ip_address_space.mojom-shared.h"
+ #include "storage/browser/blob/blob_url_store_impl.h"
+@@ -208,12 +210,19 @@
+   // when two clients call new SharedWorker() at around the same time.
+   worker_receiver_ = worker_.BindNewPipeAndPassReceiver();
+
++  if (::ohos::phone_fork::IsPhoneForkBrowser()) {
++    network::RegisterPhoneWorker(network_restrictions_id_, token_.value());
++  }
+   service_->NotifyWorkerCreated(token_, GetProcessHost()->GetID(),
+                                 instance_.worker_storage_key().origin(),
+                                 devtools_handle_->dev_tools_token());
+ }
+
+ SharedWorkerHost::~SharedWorkerHost() {
++  if (::ohos::phone_fork::IsPhoneForkBrowser()) {
++    network::UnregisterPhoneWorker(network_restrictions_id_);
++  }
++
+   if (started_) {
+     // Attempt to notify the worker before disconnecting.
+     if (worker_) {
+--- a/services/network/cors/cors_url_loader.cc
++++ b/services/network/cors/cors_url_loader.cc
+@@ -49,6 +49,7 @@
+ #include "services/network/public/cpp/features.h"
+ #include "services/network/public/cpp/header_util.h"
+ #include "services/network/public/cpp/is_potentially_trustworthy.h"
++#include "services/network/public/cpp/phone_worker_requests.h"
+ #include "services/network/public/cpp/record_ontransfersizeupdate_utils.h"
+ #include "services/network/public/cpp/request_mode.h"
+ #include "services/network/public/cpp/shared_http_cache_util.h"
+@@ -463,6 +464,17 @@
+       shared_dictionary_observer_(shared_dictionary_observer),
+       factory_cookie_setting_overrides_(factory_cookie_setting_overrides),
+       devtools_cookie_setting_overrides_(devtools_cookie_setting_overrides) {
++  // Track the original method across redirects and preflights. The outer
++  // loader owns the callback even if its factory closes without running it.
++  if (network_restrictions_id_ && !net::HttpUtil::IsMethodSafe(request_.method)) {
++    auto activity = TrackPhoneWorkerWrite(*network_restrictions_id_);
++    if (activity) {
++      base::OnceClosure finish =
++          base::DoNothingWithBoundArgs(std::move(activity));
++      delete_callback_ = std::move(delete_callback_).Then(std::move(finish));
++    }
++  }
++
+   TRACE_EVENT("loading", "CorsURLLoader::CorsURLLoader",
+               net::NetLogWithSourceToFlow(net_log_), "url", request_.url.spec(),
+               "process_id", process_id_, "request_id", request_id_,
+--- a/chrome/browser/performance_manager/policies/memory_saver_mode_policy.cc
++++ b/chrome/browser/performance_manager/policies/memory_saver_mode_policy.cc
+@@ -7,6 +7,7 @@
+ #include "base/feature_list.h"
+ #include "base/notreached.h"
+ #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
++#include "chrome/browser/performance_manager/policies/phone_tab_discard_workers.h"
+ #include "components/performance_manager/public/decorators/tab_page_decorator.h"
+ #include "components/performance_manager/public/features.h"
+ #include "components/performance_manager/public/user_tuning/prefs.h"
+@@ -104,4 +105,6 @@
+ void MemorySaverModePolicy::OnMemorySaverModeChanged(bool enabled) {
++  PhoneDiscardScheduler::OnSaverModeChanged(
++      GetOwningGraph(), memory_saver_mode_enabled_, enabled);
+   memory_saver_mode_enabled_ = enabled;
+
+   if (memory_saver_mode_enabled_) {
+@@ -209,6 +212,19 @@
+     StartDiscardTimerIfEnabled(
+         tab_handle, requested_time_before_discard - elapsed_not_suspended);
+   } else {
++    switch (CheckPhoneSaverTimer(GetOwningGraph(), tab_handle->page_node())) {
++      case PhoneSaverAction::kStop:
++        return;
++      case PhoneSaverAction::kRetry:
++        StartDiscardTimerIfEnabled(tab_handle, kPhoneWorkerGrace);
++        return;
++      case PhoneSaverAction::kDefer:
++        StartDiscardTimerIfEnabled(tab_handle,
++                                   GetTimeBeforeDiscardForCurrentMode());
++        return;
++      case PhoneSaverAction::kProceed:
++        break;
++    }
+     GetOwningGraph()
+         ->GetRegisteredObjectAs<PageDiscardingHelper>()
+         ->ImmediatelyDiscardMultiplePages(
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -452,6 +452,13 @@
+     deps += [ "//ui/base/mojom" ]
+   }
+
++  if (is_ohos) {
++    deps += [
++      "//net",
++      "//ohos/adapter:adapter",
++    ]
++  }
++
+   if (is_win) {
+     deps += [ "//components/stylus_handwriting/win" ]
+   }
+--- a/third_party/blink/renderer/core/loader/DEPS
++++ b/third_party/blink/renderer/core/loader/DEPS
+@@ -9,6 +9,10 @@
+     ],
+     "progress_tracker_test.cc" : [
+         "+base/run_loop.h"
++    ],
++    "loader_factory_for_worker.cc": [
++        "+net/http/http_util.h",
++        "+ohos/adapter/multiprocess/fork_server_ohos.h",
+     ],
+     "prefetched_signed_exchange_manager.cc": [
+         "+services/network/public/cpp/resource_request.h"
+--- a/third_party/blink/renderer/core/loader/loader_factory_for_worker.cc
++++ b/third_party/blink/renderer/core/loader/loader_factory_for_worker.cc
+@@ -7,6 +7,7 @@
+ #include "base/debug/crash_logging.h"
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "build/build_config.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "services/network/public/mojom/url_loader_factory.mojom-blink.h"
+@@ -24,7 +25,49 @@
+ #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_factory.h"
+
++#if BUILDFLAG(IS_OHOS)
++#include "net/http/http_util.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
++#include "third_party/blink/public/common/loader/url_loader_throttle.h"
++#include "third_party/blink/public/mojom/feature_observer/feature_observer.mojom-blink.h"
++#include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
++#include "third_party/blink/renderer/core/workers/worker_global_scope.h"
++#endif
++
+ namespace blink {
++
++#if BUILDFLAG(IS_OHOS)
++namespace {
++
++// The controller may synthesize a reply or use its own network factory. Keep
++// the originating worker protected until its original loader goes away.
++class PhoneWorkerWriteThrottle final : public URLLoaderThrottle {
++ public:
++  explicit PhoneWorkerWriteThrottle(const BrowserInterfaceBrokerProxy& broker) {
++    broker.GetInterface(lifetime_.InitWithNewPipeAndPassReceiver());
++  }
++
++  // Synchronous worker requests can move threads. No remote is ever bound.
++  void DetachFromCurrentSequence() override {}
++
++ private:
++  mojo::PendingRemote<mojom::blink::ObservedFeature> lifetime_;
++};
++
++bool ShouldTrackPhoneWorkerWrite(const WorkerOrWorkletGlobalScope& scope,
++                                 const WebWorkerFetchContext& context,
++                                 const network::ResourceRequest& request) {
++  return (scope.IsDedicatedWorkerGlobalScope() ||
++          scope.IsSharedWorkerGlobalScope()) &&
++         !request.skip_service_worker && request.url.SchemeIsHTTPOrHTTPS() &&
++         !net::HttpUtil::IsMethodSafe(request.method) &&
++         context.GetControllerServiceWorkerMode() ==
++             mojom::ControllerServiceWorkerMode::kControlled &&
++         ::ohos::phone_fork::IsOhosForkChild();
++}
++
++}  // namespace
++#endif
+
+ void LoaderFactoryForWorker::Trace(Visitor* visitor) const {
+   visitor->Trace(global_scope_);
+@@ -151,6 +194,17 @@
+     CHECK(!web_context_->GetScriptLoaderFactory());
+   }
+
++#if BUILDFLAG(IS_OHOS)
++  if (ShouldTrackPhoneWorkerWrite(*global_scope_, *web_context_,
++                                  network_request)) {
++    const auto& broker =
++        To<WorkerGlobalScope>(*global_scope_).GetBrowserInterfaceBroker();
++    if (broker.is_bound()) {
++      throttles.push_back(std::make_unique<PhoneWorkerWriteThrottle>(broker));
++    }
++  }
++#endif
++
+   return web_context_->GetURLLoaderFactory()->CreateURLLoader(
+       network_request, freezable_task_runner, unfreezable_task_runner,
+       std::move(keep_alive_handle), back_forward_cache_loader_helper,

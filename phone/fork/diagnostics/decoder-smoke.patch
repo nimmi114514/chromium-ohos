@@ -1,0 +1,258 @@
+--- a/content/browser/browser_main_loop.cc
++++ b/content/browser/browser_main_loop.cc
+@@ -156,6 +156,27 @@
+ #include "services/audio/service.h"
+ #include "services/data_decoder/public/cpp/service_provider.h"
+ #include "services/data_decoder/public/mojom/data_decoder_service.mojom.h"
++#if BUILDFLAG(IS_OHOS)
++#include <hilog/log.h>
++
++#include <cstdint>
++#include <optional>
++
++#include "base/containers/span.h"
++#include "base/memory/weak_ptr.h"
++#include "base/timer/timer.h"
++#include "base/values.h"
++#include "content/public/browser/browser_main_runner.h"
++#include "mojo/public/cpp/base/big_buffer.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "ohos/adapter/multiprocess/fork_server_ohos.h"
++#include "services/data_decoder/public/cpp/data_decoder.h"
++#include "services/data_decoder/public/mojom/image_decoder.mojom.h"
++#include "services/data_decoder/public/mojom/xml_parser.mojom.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/gfx/geometry/size.h"
++#endif
+ #include "services/network/public/cpp/features.h"
+ #include "services/network/public/cpp/network_switches.h"
+ #include "services/network/public/cpp/simple_url_loader.h"
+@@ -406,9 +427,199 @@
+   return monitor;
+ }
+
++#if BUILDFLAG(IS_OHOS)
++// Diagnostic-only, UI-sequence check for one dedicated DataDecoder instance.
++// No global service observer. No user URLs, payloads, process IDs or errors.
++class PhoneDecoderSmoke final : public ServiceProcessHost::Observer {
++ public:
++  void Schedule() {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(&PhoneDecoderSmoke::Start, weak_.GetWeakPtr()),
++        base::Seconds(1));
++  }
++
++  void ObserveOwnLaunch(ServiceProcessHost::Options& options) {
++    // GetService() invokes this provider synchronously, on the caller's
++    // sequence. Only the smoke test sets this bit, only on the UI thread.
++    if (awaiting_launch_) {
++      awaiting_launch_ = false;
++      options.WithObserver(weak_.GetWeakPtr());
++    }
++  }
++
++  void OnServiceProcessLaunched(const ServiceProcessInfo&) override {
++    launched_ = true;
++    Report("launch");
++  }
++
++  void OnServiceProcessTerminatedNormally(const ServiceProcessInfo&) override {
++    Report("normal_exit");
++  }
++
++  void OnServiceProcessCrashed(const ServiceProcessInfo&) override {
++    Report("abnormal_exit");
++  }
++
++ private:
++  using Xml = data_decoder::mojom::XmlParser;
++  using Image = data_decoder::mojom::ImageDecoder;
++  static constexpr int kXml = 1;
++  static constexpr int kPng = 2;
++  static constexpr int kBoth = kXml | kPng;
++
++  void Report(const char* stage) const {
++    OH_LOG_Print(LOG_APP, LOG_WARN, 1, "CrForkDecoder",
++                 "stage=%{public}s launch=%{public}d bound=%{public}d "
++                 "reply=%{public}d pass=%{public}d lost=%{public}d",
++                 stage, static_cast<int>(launched_), bound_, reply_, pass_, lost_);
++  }
++
++  void Start() {
++    if (!::ohos::phone_fork::IsPhoneForkServerConnected() ||
++        BrowserMainRunner::ExitedMainMessageLoop()) {
++      Report("unavailable");
++      return;
++    }
++    deadline_.Start(
++        FROM_HERE, base::Seconds(8),
++        base::BindOnce(&PhoneDecoderSmoke::EndWindow, weak_.GetWeakPtr()));
++    Report("start");
++    decoder_ = std::make_unique<data_decoder::DataDecoder>(base::Seconds(10));
++    // No other work or event loop runs between these two statements.
++    awaiting_launch_ = true;
++    auto* service = decoder_->GetService();
++    if (awaiting_launch_) {
++      awaiting_launch_ = false;
++      Report("provider_mismatch");
++      weak_.InvalidateWeakPtrs();
++      deadline_.Stop();
++      ClosePipes();
++      return;
++    }
++    service->BindXmlParser(xml_.BindNewPipeAndPassReceiver());
++    service->BindImageDecoder(png_.BindNewPipeAndPassReceiver());
++    xml_.set_disconnect_handler(base::BindOnce(
++        &PhoneDecoderSmoke::Lost, weak_.GetWeakPtr(), kXml));
++    png_.set_disconnect_handler(base::BindOnce(
++        &PhoneDecoderSmoke::Lost, weak_.GetWeakPtr(), kPng));
++    // Request transport-level acknowledgement before either synthetic payload.
++    // Each reply confirms that the corresponding remote end is actually bound.
++    xml_.QueryVersion(base::BindOnce(&PhoneDecoderSmoke::XmlBound,
++                                     weak_.GetWeakPtr()));
++    png_.QueryVersion(base::BindOnce(&PhoneDecoderSmoke::PngBound,
++                                     weak_.GetWeakPtr()));
++  }
++
++  void XmlBound(uint32_t) {
++    bound_ |= kXml;
++    Report("xml_bound");
++    xml_->Parse("<probe/>", Xml::WhitespaceBehavior::kIgnore,
++                base::BindOnce(&PhoneDecoderSmoke::XmlDone, weak_.GetWeakPtr()));
++  }
++
++  void PngBound(uint32_t) {
++    bound_ |= kPng;
++    Report("png_bound");
++    // Generated locally, a single opaque green RGBA pixel, no metadata.
++    static constexpr uint8_t kGreenPng[] = {
++        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00,
++        0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
++        0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
++        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41,
++        0x54, 0x78, 0x9c, 0x63, 0x60, 0xf8, 0xcf, 0xf0, 0x1f, 0x00,
++        0x04, 0x01, 0x01, 0xff, 0x71, 0xeb, 0x47, 0xe5, 0x00, 0x00,
++        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
++    };
++    // ImageCodec::kDefault is the production Blink path on OHOS.
++    png_->DecodeImage(mojo_base::BigBuffer(base::span(kGreenPng)),
++                      data_decoder::mojom::ImageCodec::kDefault,
++                      /*shrink_to_fit=*/false, /*max_size_in_bytes=*/65536,
++                      gfx::Size(), base::BindOnce(&PhoneDecoderSmoke::PngDone,
++                                                   weak_.GetWeakPtr()));
++  }
++
++  void XmlDone(std::optional<base::Value> value,
++               const std::optional<std::string>& error) {
++    const std::string* tag = value && value->is_dict()
++                                 ? value->GetDict().FindString(Xml::kTagKey)
++                                 : nullptr;
++    Reply(kXml, !error && tag && *tag == "probe");
++  }
++
++  void PngDone(const SkBitmap& bitmap) {
++    Reply(kPng, bitmap.width() == 1 && bitmap.height() == 1 &&
++                    bitmap.getPixels() && bitmap.getColor(0, 0) == SK_ColorGREEN);
++  }
++
++  void Reply(int bit, bool valid) {
++    reply_ |= bit;
++    if (valid) {
++      pass_ |= bit;
++    }
++    Report(bit == kXml ? "xml_reply" : "png_reply");
++    MaybeComplete();
++  }
++
++  void Lost(int bit) {
++    if (!(reply_ & bit)) {
++      lost_ |= bit;
++      Report(bit == kXml ? "xml_lost" : "png_lost");
++      MaybeComplete();
++    }
++  }
++
++  void MaybeComplete() {
++    if ((reply_ | lost_) == kBoth) {
++      Report("complete");
++      ClosePipes();
++      // Keep only the per-instance weak observer until the deadline. A
++      // process exit notification can race both Mojo disconnect callbacks.
++    }
++  }
++
++  void ClosePipes() {
++    xml_.reset();
++    png_.reset();
++    decoder_.reset();
++  }
++
++  void EndWindow() {
++    Report((reply_ | lost_) == kBoth ? "window_end" : "timeout");
++    weak_.InvalidateWeakPtrs();
++    deadline_.Stop();
++    ClosePipes();
++  }
++
++  bool awaiting_launch_ = false;
++  bool launched_ = false;
++  int bound_ = 0;
++  int reply_ = 0;
++  int pass_ = 0;
++  int lost_ = 0;
++  std::unique_ptr<data_decoder::DataDecoder> decoder_;
++  mojo::Remote<Xml> xml_;
++  mojo::Remote<Image> png_;
++  base::OneShotTimer deadline_;
++  base::WeakPtrFactory<PhoneDecoderSmoke> weak_{this};
++};
++#endif
++
+ class OopDataDecoder : public data_decoder::ServiceProvider {
+  public:
+-  OopDataDecoder() { data_decoder::ServiceProvider::Set(this); }
++  OopDataDecoder() {
++    data_decoder::ServiceProvider::Set(this);
++#if BUILDFLAG(IS_OHOS)
++    const auto* command = base::CommandLine::ForCurrentProcess();
++    if (command->HasSwitch("ohos-phone-decoder-smoke") &&
++        command->HasSwitch("ohos-phone-ui") &&
++        !command->HasSwitch(switches::kSingleProcess) &&
++        ::ohos::phone_fork::IsPhoneForkBrowser()) {
++      smoke_ = std::make_unique<PhoneDecoderSmoke>();
++      smoke_->Schedule();
++    }
++#endif
++  }
+
+   OopDataDecoder(const OopDataDecoder&) = delete;
+   OopDataDecoder& operator=(const OopDataDecoder&) = delete;
+@@ -419,12 +630,20 @@
+   void BindDataDecoderService(
+       mojo::PendingReceiver<data_decoder::mojom::DataDecoderService> receiver)
+       override {
+-    ServiceProcessHost::Launch(
+-        std::move(receiver),
+-        ServiceProcessHost::Options()
+-            .WithDisplayName("Data Decoder Service")
+-            .Pass());
+-  }
++    ServiceProcessHost::Options options;
++    options.WithDisplayName("Data Decoder Service");
++#if BUILDFLAG(IS_OHOS)
++    if (BrowserThread::CurrentlyOn(BrowserThread::UI) && smoke_) {
++      smoke_->ObserveOwnLaunch(options);
++    }
++#endif
++    ServiceProcessHost::Launch(std::move(receiver), options.Pass());
++  }
++
++#if BUILDFLAG(IS_OHOS)
++ private:
++  std::unique_ptr<PhoneDecoderSmoke> smoke_;
++#endif
+ };
+
+ void BindHidManager(mojo::PendingReceiver<device::mojom::HidManager> receiver) {

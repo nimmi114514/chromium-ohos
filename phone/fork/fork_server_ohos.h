@@ -28,10 +28,16 @@ bool IsOhosForkServerStarted();
 // True for the lifetime of the browser which started the service, even
 // after an IPC disconnect. Unknown PIDs must not fall back to OS signaling.
 __attribute__((visibility("default"))) bool IsPhoneForkBrowser();
+// UI policy snapshot only. Unlike IsOhosForkServerStarted(), this never waits
+// for an RPC or probes the socket. False before hello and after a known loss.
+__attribute__((visibility("default"))) bool IsPhoneForkServerConnected();
 // True only in a child launched by this experimental server, not in its
 // browser or in an official appspawn/NCP child. Set before loading the shim.
 __attribute__((visibility("default")))
 bool IsOhosForkChild();
+// Captured before the server fork, never taken from a launch request.
+// Returns -1 outside a child of this server.
+pid_t OhosForkChildBrowserPid();
 pid_t LaunchOhosForkChild(
     const std::string& encoded_params,
     const std::vector<std::pair<int, int>>& fds);

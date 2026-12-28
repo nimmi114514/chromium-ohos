@@ -1,6 +1,6 @@
 --- a/ohos/adapter/multiprocess/BUILD.gn
 +++ b/ohos/adapter/multiprocess/BUILD.gn
-@@ -36,6 +36,10 @@
+@@ -36,6 +36,11 @@
      "app_spawn_communication.h",
      "child_process_manager.cc",
      "child_process_manager.h",
@@ -8,9 +8,16 @@
 +    "fork_server_ohos.h",
 +    "phone_fork_adapter.cc",
 +    "phone_fork_adapter.h",
++    "phone_fork_channels.h",
      "scoped_socket.cc",
      "scoped_socket.h",
      "unix_domain_socket_helper.cc",
+@@ -45,4 +50,5 @@
+   deps = [
++    "//content/public/common:content_descriptors",
+     "//ohos/adapter/multiprocess/gpu:gpu",
+     "//ohos/adapter/multiprocess/native_child_process:native_child_process"
+   ]
 --- a/ohos/adapter/web_entry/web_entry.cc
 +++ b/ohos/adapter/web_entry/web_entry.cc
 @@ -42,6 +42,8 @@
@@ -63,7 +70,7 @@
 
  using namespace std::chrono_literals;
  using namespace ohos::adapter;
-@@ -72,6 +74,8 @@
+@@ -72,20 +74,18 @@
  }
 
  void ChildMain(NativeChildProcess_Args args) {
@@ -72,6 +79,20 @@
    if (args.entryParams == nullptr) {
      return;
    }
+   {
+     TRACE_EVENT_0("ChildMain");
+   }
+-  LOGD("[ChildProcess] ChildMain %{public}s", args.entryParams);
+   std::vector<std::string> commandlines =
+       CommandLineHelper::Split(args.entryParams);
+   if (commandlines.size() == 0) {
+     return;
+-  }
+-  for (const auto& commandline : commandlines) {
+-    LOGD("[ChildProcess] ChildMain %{public}s", commandline.c_str());
+   }
+   std::vector<std::string> commands;
+   std::vector<std::pair<int32_t, int32_t>> fds;
 --- a/ohos/adapter/multiprocess/child_process_manager.cc
 +++ b/ohos/adapter/multiprocess/child_process_manager.cc
 @@ -60,6 +60,8 @@
@@ -83,7 +104,22 @@
  #include "ohos/adapter/xcomponent/adapter/window_adapter.h"
 
  namespace ohos::adapter::multiprocess {
-@@ -199,6 +201,8 @@
+@@ -87,14 +89,6 @@
+ using ohos::adapter::xcomponent::WindowAdapter;
+
+ namespace {
+-void LogStartChildProcessFixesCommands(
+-    const std::vector<std::string>& commands) {
+-  for (auto& command : commands) {
+-    LOGI("[ChildProcess] StartChildProcess command %{public}s",
+-         command.c_str());
+-  }
+-}
+-
+ std::string NormalizedType(std::string value) {
+   if (value.empty()) {
+     return value;
+@@ -199,6 +193,8 @@
  }
 
  ChildProcessManager::ChildProcessManager() {
@@ -92,7 +128,7 @@
    if (native_api_.SupportsNativeChildProcessExitCallback()) {
      Ability_NativeChildProcess_ErrCode err =
          native_api_.RegisterNativeChildProcessExitCallback(
-@@ -252,6 +256,18 @@
+@@ -252,6 +248,18 @@
  int32_t ChildProcessManager::WaitChildPid(const int32_t pid,
                                            int* status,
                                            const bool can_block) {
@@ -111,19 +147,42 @@
    if (!monitor_) {
      return -1;
    }
-@@ -266,6 +282,11 @@
+@@ -266,16 +274,15 @@
      bool is_isolated) {
    TRACE_EVENT_0("ChildProcessManager::StartChildProcess");
 
+-  LogStartChildProcessFixesCommands(commands);
+-
+-#if !defined(ENABLE_ISOLATED_CHILD_PROCESS)
+-  if (is_isolated) {
+-    LOGW(
+-        "[ChildProcess] StartChildProcess | Isolated child process not enabled,"
+-        " fallback to normal process.");
+-    is_isolated = false;
+-  }
+-#endif
++  // This overlay has no verified cross-UID bootstrap. Reject a strict
++  // request before dispatch, including on devices with native appspawn.
++  if (is_isolated)
++    return kInvalidPid;
 +  if (ohos::phone_fork::IsPhoneForkBrowser()) {
-+    if (is_isolated || (!entry_point.empty() && entry_point != kDefaultEntryPoint))
++    if (!entry_point.empty() && entry_point != kDefaultEntryPoint)
 +      return kInvalidPid;
 +    return ohos::phone_fork::LaunchBrowserChild(commands, fds_to_remap);
 +  }
-   LogStartChildProcessFixesCommands(commands);
+   std::string child_entry =
+       entry_point.empty() ? kDefaultEntryPoint : entry_point;
+   int32_t child_pid = kInvalidPid;
+@@ -293,8 +300,6 @@
+     const std::vector<std::string>& commands,
+     const std::vector<std::pair<int, int>>& fds_to_remap) {
+   TRACE_EVENT_0("ChildProcessManager::StartGpuProcess");
+-
+-  LogStartChildProcessFixesCommands(commands);
 
- #if !defined(ENABLE_ISOLATED_CHILD_PROCESS)
-@@ -562,6 +583,8 @@
+   std::function<void(StartCallbackFunc)> start_func =
+       [this](StartCallbackFunc callback) {
+@@ -562,6 +567,8 @@
  }
 
  pid_t Waitpid(pid_t handle, int* status, int nonBlocking) {
@@ -152,18 +211,23 @@
 
  namespace content {
  namespace internal {
-@@ -87,7 +91,9 @@
+@@ -87,7 +91,8 @@
      if (GetProcessType() == switches::kRendererProcess) {
        const int sandbox_fd = SandboxHostLinux::GetInstance()->GetChildSocket();
        options->fds_to_remap.emplace_back(sandbox_fd, GetSandboxFD());
 -      options->is_isolated_process = true;
-+      // Native appspawn can request a different UID. The opt-in fork
-+      // experiment is same-UID and keeps Chromium's sandbox socket above.
-+      options->is_isolated_process = !ohos::phone_fork::IsPhoneForkBrowser();
++      // Keep the caller's isolation requirement. This build supports
++      // ordinary appspawn and same-UID fork only. Neither may satisfy it.
      }
 
      options->environment = delegate_->GetEnvironment();
-@@ -115,6 +121,13 @@
+@@ -110,11 +115,17 @@
+     std::unique_ptr<FileMappedForLaunch> files_to_register,
+     bool* is_synchronous_launch,
+     int* launch_result) {
+-  TRACE_EVENT1("ui", "LaunchProcessOnLauncherThread", "args",
+-               command_line()->GetCommandLineString());
++  TRACE_EVENT0("ui", "LaunchProcessOnLauncherThread");
    *is_synchronous_launch = true;
    ChildProcessLauncherHelper::Process process;
    process.process = base::LaunchProcess(*command_line(), *options);
@@ -353,3 +417,27 @@
 
      for (std::string filename : filenameSet) {
          std::unique_ptr<SkStreamAsset> stream = SkStream::MakeFromFile(filename.c_str());
+--- a/base/process/launch_posix.cc
++++ b/base/process/launch_posix.cc
+@@ -344,6 +344,10 @@
+ Process LaunchProcess(const CommandLine& cmdline,
+                       const LaunchOptions& options) {
+ #if BUILDFLAG(IS_OHOS)
++  // A GPU or native-message launch bypasses StartChildProcess(). Never
++  // route an isolation requirement to these or the ordinary POSIX path.
++  if (options.is_isolated_process)
++    return Process();
+   if (options.enable_native_spawn) {
+     // Creating a process with native spawn and specified the process startup entry point
+     return LaunchProcessWithNativeSpawn(cmdline, options);
+@@ -359,6 +363,10 @@
+ Process LaunchProcess(const std::vector<std::string>& argv,
+                       const LaunchOptions& options) {
+   TRACE_EVENT0("base", "LaunchProcess");
++#if BUILDFLAG(IS_OHOS)
++  if (options.is_isolated_process)
++    return Process();
++#endif
+
+   InjectiveMultimap fd_shuffle1;
+   InjectiveMultimap fd_shuffle2;

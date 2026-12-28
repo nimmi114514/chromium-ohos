@@ -64,3 +64,81 @@
  }
 
  __attribute__((no_sanitize("cfi", "cfi-icall")))
+--- a/ohos/adapter/multiprocess/command_line/command_line_helper.cc
++++ b/ohos/adapter/multiprocess/command_line/command_line_helper.cc
+@@ -32,7 +32,6 @@
+ #include <vector>
+
+ #include <sstream>
+-#include "ohos/adapter/common/logging.h"
+
+ namespace ohos::adapter::multiprocess {
+ const std::string kCommandSeparator = "#";
+@@ -84,9 +83,8 @@
+ std::string CommandLineHelper::BuildSharedFDCommand(
+     const std::vector<std::pair<int32_t, int32_t>>& fds) {
+   std::string shared_fd_command = kFdRemapCommand;
+-  for (auto& [rawfd, remap_fd] : fds) {
+-    LOGD("HandleRequest fd %{public}d => %{public}d", rawfd, remap_fd);
+-    shared_fd_command += std::to_string(remap_fd) + kFdSeparator;
++  for (const auto& mapping : fds) {
++    shared_fd_command += std::to_string(mapping.second) + kFdSeparator;
+   }
+   if (!shared_fd_command.empty()) {
+     shared_fd_command.pop_back();
+--- a/ohos/adapter/multiprocess/native_child_process/native_child_process_args_wrapper.cc
++++ b/ohos/adapter/multiprocess/native_child_process/native_child_process_args_wrapper.cc
+@@ -27,14 +27,15 @@
+  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  */
+ #include "native_child_process_args_wrapper.h"
++#include <charconv>
+ #include <memory>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+
+ #include <cstdio>
+
+-#include "ohos/adapter/common/logging.h"
+ #include "ohos/adapter/multiprocess/command_line/command_line_helper.h"
+
+ namespace ohos::adapter::multiprocess {
+@@ -93,19 +94,24 @@
+     std::vector<std::string>& commands,
+     std::vector<std::pair<int32_t, int32_t>>& fds_to_remap) {
+   commands.clear();
+-  if (args.entryParams == nullptr) {
++  fds_to_remap.clear();
++  if (!args.entryParams || !*args.entryParams)
+     return;
++
++  // Publish both outputs together. Appspawn may reorder and renumber FDs.
++  std::vector<std::pair<int32_t, int32_t>> received;
++  for (auto* node = args.fdList.head; node; node = node->next) {
++    if (!node->fdName || !*node->fdName || node->fd < 0)
++      return;
++    const std::string_view name(node->fdName);
++    const auto* end = name.data() + name.size();
++    int32_t id;
++    const auto parsed = std::from_chars(name.data(), end, id);
++    if (parsed.ec != std::errc{} || parsed.ptr != end || id < 0)
++      return;
++    received.emplace_back(id, node->fd);
+   }
+-
+-  std::vector<std::string> commandline =
+-      CommandLineHelper::Split(args.entryParams);
+-
+-  auto current = args.fdList.head;
+-  while (current != nullptr) {
+-    int fd = current->fd;
+-    LOGD("Parse %{public}d => %{public}s", fd, current->fdName);
+-    fds_to_remap.push_back({std::stoi(current->fdName), fd});
+-    current = current->next;
+-  }
++  commands = CommandLineHelper::Split(args.entryParams);
++  fds_to_remap = std::move(received);
+ }
+ }  // namespace ohos::adapter::multiprocess

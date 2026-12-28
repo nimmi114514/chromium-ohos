@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <pthread.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -17,6 +18,10 @@ extern "C" void ChromeMain() {
 }
 
 __attribute__((constructor)) static void StartUnexpectedThread() {
+  // Both the preloaded engine and the separately loaded entry must start
+  // under the launch server's restriction.
+  if (prctl(PR_GET_NO_NEW_PRIVS, 0UL, 0UL, 0UL, 0UL) != 1)
+    _exit(38);
   if (std::getenv("TEST_THREADED_DSO")) {
     pthread_t thread;
     if (pthread_create(&thread, nullptr, [](void*) -> void* {
@@ -28,6 +33,8 @@ __attribute__((constructor)) static void StartUnexpectedThread() {
 }
 
 extern "C" void ChildMain(NativeChildProcess_Args args) {
+  if (prctl(PR_GET_NO_NEW_PRIVS, 0UL, 0UL, 0UL, 0UL) != 1)
+    _exit(39);
   if (loaded_by != (std::getenv("TEST_PRELOAD") ? getppid() : getpid()))
     _exit(37);
   const auto* channel = args.fdList.head;

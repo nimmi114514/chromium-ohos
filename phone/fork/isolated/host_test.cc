@@ -14,6 +14,12 @@
 #include <limits>
 #include <string_view>
 
+#include "ohos/adapter/common/constants.h"
+#include "ohos/adapter/common/trace.h"
+#include "ohos/adapter/multiprocess/app_spawn_communication.h"
+#include "ohos/adapter/multiprocess/native_child_process/native_child_process_main.h"
+#include "ohos/adapter/web_entry/web_entry.h"
+
 struct Ability_ChildProcessConfigs {
   bool live = false;
 };
@@ -37,6 +43,9 @@ struct Fixture {
   std::vector<std::string> commands;
   std::vector<std::pair<int, int>> fds;
   std::string calls;
+  std::vector<std::string> expected_commands;
+  std::vector<std::pair<int, int>> received;
+  int entries = 0;
 };
 
 Fixture test;
@@ -73,7 +82,7 @@ Error Uid(Ability_ChildProcessConfigs* configs, bool enabled) {
   return test.uid;
 }
 
-void CheckReceivedFds(NativeChildProcess_Args args) {
+void CheckReceivedArgs(NativeChildProcess_Args args) {
   std::vector<NativeChildProcess_Fd> received_nodes(test.fds.size());
   std::vector<std::pair<int32_t, int32_t>> expected;
   NativeChildProcess_Fd* received_head = nullptr;
@@ -90,13 +99,27 @@ void CheckReceivedFds(NativeChildProcess_Args args) {
     sent = sent->next;
   }
   args.fdList.head = received_head;
-  std::vector<std::string> commands;
-  std::vector<std::pair<int32_t, int32_t>> received;
+  std::vector<std::string> commands{"previous"};
+  std::vector<std::pair<int32_t, int32_t>> received{{-1, -1}};
   NativeChildProcessArgsWrapper::Parse(args, commands, received);
+  assert(commands == test.expected_commands);
   assert(std::is_permutation(received.begin(), received.end(),
                              expected.begin(), expected.end()));
+  if (test.start == NCP_NO_ERROR && test.pid > 0) {
+    ChildMain(args);
+    assert(test.entries == 1 && test.received == received);
+  }
   for (const auto& node : received_nodes)
     assert(close(node.fd) == 0);
+}
+
+void CheckIgnoredArgs(NativeChildProcess_Args args) {
+  std::vector<std::string> commands{"previous"};
+  std::vector<std::pair<int32_t, int32_t>> received{{-1, -1}};
+  NativeChildProcessArgsWrapper::Parse(args, commands, received);
+  assert(commands.empty() && received.empty());
+  ChildMain(args);
+  assert(test.received.empty() && !test.entries);
 }
 
 Error Start(const char* entry,
@@ -124,7 +147,10 @@ Error Start(const char* entry,
   }
   expected_params.pop_back();
   assert(!fd && std::string_view(args.entryParams) == expected_params);
-  CheckReceivedFds(args);
+  test.expected_commands = test.commands;
+  test.expected_commands.push_back(
+      expected_params.substr(expected_params.rfind('#') + 1));
+  CheckReceivedArgs(args);
   test.calls += 'S';
   *pid = test.pid;  // A platform failure may still leave a positive value.
   return test.start;
@@ -156,14 +182,42 @@ void Check(Status status, Error error, std::string_view calls,
   assert(result.status == status && result.error == error);
   assert(result.pid == (status == Status::kStartAccepted ? test.pid : -1));
   assert(test.calls == calls && !test.configs.live);
+  assert(test.entries == (status == Status::kStartAccepted ? 1 : 0));
   test = {};
 }
 
 }  // namespace
 
-// Link the real native API loader and both wrappers. Replace only the SDK
-// symbol provider and logger. No child or system service is started.
-int OH_LOG_Print(LogType, LogLevel, unsigned int, const char*, const char*, ...) {
+// Exercise ChildMain up to the adapter's handoff to the engine. No child,
+// tracing service, browser runtime or platform process manager is started.
+void ohos::adapter::multiprocess::AppSpawnCommunication::SetFdIdsRemap(
+    FdRemapVector& fds) {
+  assert(test.received.empty() && !fds.empty() && !test.entries);
+  test.received = fds;
+}
+
+int ohos::adapter::web_entry::RunIsolateProcessType(
+    int process_type, const std::vector<std::string>& commands) {
+  assert(process_type == ProcessType::kRenderProcess);
+  assert(!test.received.empty() && !test.entries);
+  assert(commands == test.expected_commands);
+  ++test.entries;
+  return 0;
+}
+
+AdapterScopedTracer::~AdapterScopedTracer() { assert(!trace_enabled_); }
+void AdapterScopedTracer::Initialize(bool, std::string&) { std::abort(); }
+namespace ohos::adapter::tracing {
+TracingAdapter& TracingAdapter::GetInstance() {
+  static TracingAdapter instance;
+  return instance;
+}
+bool TracingAdapter::IsAdapterTraceEnabled() { return false; }
+}  // namespace ohos::adapter::tracing
+
+int OH_LOG_Print(LogType, LogLevel level, unsigned int, const char*,
+                 const char*, ...) {
+  assert(level != LOG_DEBUG);
   return 0;
 }
 
@@ -201,6 +255,22 @@ void* SharedLibrary::GetSymbol(const char* name) const {
 }  // namespace ohos::adapter::common
 
 int main(int argc, char** argv) {
+  NativeChildProcess_Args empty{};
+  CheckIgnoredArgs(empty);
+  char blank[] = "";
+  empty.entryParams = blank;
+  CheckIgnoredArgs(empty);
+  // A bad second mapping must not deliver even the first mapping.
+  char request[] = "browser#--type=renderer#--fds_to_remap=1,2";
+  char first_name[] = "1";
+  char bad_name[] = "2x";
+  NativeChildProcess_Fd bad{bad_name, 4, nullptr};
+  NativeChildProcess_Fd valid{first_name, 3, &bad};
+  empty.entryParams = request;
+  empty.fdList.head = &valid;
+  CheckIgnoredArgs(empty);
+  bad.fdName = nullptr;
+  CheckIgnoredArgs(empty);
   // ICU, V8 snapshot, locale, common and two scale-specific packs.
   const bool inherited = argc == 8 && std::string_view(argv[1]) == "--fds";
   assert(inherited || argc == 7);

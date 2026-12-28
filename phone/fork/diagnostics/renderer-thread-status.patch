@@ -1,0 +1,132 @@
+--- a/content/renderer/renderer_blink_platform_impl.cc
++++ b/content/renderer/renderer_blink_platform_impl.cc
+@@ -4,8 +4,11 @@
+
+ #include "content/renderer/renderer_blink_platform_impl.h"
+
++#include <sys/prctl.h>
++
+ #include <algorithm>
+ #include <cstdint>
++#include <fstream>
+ #include <limits>
+ #include <memory>
+ #include <string_view>
+@@ -21,6 +24,7 @@
+ #include "base/location.h"
+ #include "base/logging.h"
+ #include "base/metrics/field_trial.h"
++#include "base/metrics/histogram_functions.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/strings/pattern.h"
+ #include "base/strings/string_number_conversions.h"
+@@ -155,6 +159,64 @@
+
+ namespace {
+
++// Opt-in OHOS phone trial. Read only the calling thread, at its usual
++// startup hook. Sample counts are not counts of distinct processes.
++struct PhoneThreadPolicy {
++  int nnp = -1;
++  int mode = -1;
++  int filters = -1;
++};
++
++PhoneThreadPolicy ReadPhoneThreadPolicy(std::istream& stream) {
++  PhoneThreadPolicy policy;
++  std::string line;
++  while (std::getline(stream, line)) {
++    const std::string_view field(line);
++    auto read = [&](std::string_view key, int& out) {
++      if (!field.starts_with(key)) {
++        return;
++      }
++      const auto value = base::TrimWhitespaceASCII(field.substr(key.size()),
++                                                   base::TRIM_ALL);
++      if (out != -1 || !base::StringToInt(value, &out) || out < 0) {
++        out = -2;
++      }
++    };
++    read("NoNewPrivs:", policy.nnp);
++    read("Seccomp:", policy.mode);
++    read("Seccomp_filters:", policy.filters);
++  }
++  return stream.eof() && !stream.bad() ? policy : PhoneThreadPolicy();
++}
++
++void RecordPhoneThreadStatus(const char* name) {
++  if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          switches::kProcessType) != switches::kRendererProcess) {
++    return;
++  }
++  const int nnp = prctl(PR_GET_NO_NEW_PRIVS, 0L, 0L, 0L, 0L);
++  const int mode = prctl(PR_GET_SECCOMP, 0L, 0L, 0L, 0L);
++  const bool have_nnp = nnp == 0 || nnp == 1;
++  const bool have_mode = mode >= 0 && mode <= 2;
++  base::UmaHistogramExactLinear(std::string(name) + ".Getters",
++                                int{have_nnp} + 2 * int{have_mode}, 4);
++  base::UmaHistogramExactLinear(name, have_nnp && have_mode ? 1 + 2 * mode + nnp
++                                                           : 0,
++                                7);
++
++  // Report the kernel's three current-thread fields together. No thread
++  // identifiers, paths or raw status data are emitted. Zero is unknown.
++  std::ifstream status("/proc/thread-self/status");
++  const auto p = ReadPhoneThreadPolicy(status);
++  const bool complete =
++      (p.nnp == 0 || p.nnp == 1) && p.mode >= 0 && p.mode <= 2 &&
++      p.filters >= 0 && (p.mode == 2) == (p.filters > 0);
++  base::UmaHistogramExactLinear(std::string(name) + ".Status",
++                                complete ? 1 + 2 * p.mode + p.nnp : 0, 7);
++  base::UmaHistogramExactLinear(std::string(name) + ".Layers",
++                                complete ? 1 + std::min(8, p.filters) : 0, 10);
++}
++
+ // TODO(crbug.com/40550966): Move this method and its callers to Blink.
+ media::AudioParameters GetAudioHardwareParams() {
+   blink::WebLocalFrame* const web_frame =
+@@ -243,12 +305,14 @@
+   }
+ #endif
+
++  RecordPhoneThreadStatus("Sandbox.OhosTrial.Thread.Main");
+   auto io_task_runner = GetIOTaskRunner();
+   if (io_task_runner) {
+     io_task_runner->PostTask(
+         FROM_HERE, base::BindOnce(
+                        [](base::PlatformThreadId* id,
+                           base::WaitableEvent* io_thread_id_ready_event) {
++                         RecordPhoneThreadStatus("Sandbox.OhosTrial.Thread.IO");
+                          *id = base::PlatformThread::CurrentId();
+                          io_thread_id_ready_event->Signal();
+                        },
+@@ -949,6 +1013,7 @@
+
+ void RendererBlinkPlatformImpl::DidStartWorkerThread() {
+   WorkerThreadRegistry::Instance()->DidStartCurrentWorkerThread();
++  RecordPhoneThreadStatus("Sandbox.OhosTrial.Thread.BlinkWorker");
+ }
+
+ void RendererBlinkPlatformImpl::WillStopWorkerThread() {
+--- a/sandbox/policy/linux/sandbox_linux.cc
++++ b/sandbox/policy/linux/sandbox_linux.cc
+@@ -25,6 +25,7 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/logging.h"
++#include "base/metrics/histogram_functions.h"
+ #include "base/memory/singleton.h"
+ #include "base/posix/eintr_wrapper.h"
+ #include "base/process/set_process_title.h"
+@@ -336,6 +337,11 @@
+   SandboxSeccompBPF::RunSandboxSanityChecks(sandbox_type, options);
+   seccomp_bpf_started_ = true;
+   LogSandboxStarted("seccomp-bpf");
++  if (sandbox_type == sandbox::mojom::Sandbox::kRenderer) {
++    base::UmaHistogramBoolean(
++        "Sandbox.OhosTrial.RendererMultithreadedStart",
++        seccomp_level == SandboxBPF::SeccompLevel::MULTI_THREADED);
++  }
+   return true;
+ #else
+   return false;
