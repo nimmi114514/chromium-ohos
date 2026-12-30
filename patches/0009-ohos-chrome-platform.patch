@@ -451,11 +451,143 @@ index e49648c05c..ab3fa0f43d 100644
 +    </message>
 +  </if>
  </grit-part>
+diff --git a/chrome/app/resources/generated_resources_zh-CN.xtb b/chrome/app/resources/generated_resources_zh-CN.xtb
+index f5349c467a..66a213871c 100644
+--- a/chrome/app/resources/generated_resources_zh-CN.xtb
++++ b/chrome/app/resources/generated_resources_zh-CN.xtb
+@@ -1222,6 +1222,7 @@
+ <translation id="1927075772688962338">固定阅读模式</translation>
+ <translation id="1927632033341042996">指纹 <ph name="NEW_FINGER_NUMBER" /></translation>
+ <translation id="192817607445937251">屏幕锁定 PIN 码</translation>
++<translation id="1928291730605861008">问题反馈</translation>
+ <translation id="192858925209436740">将 OneDrive 连接到“文件”应用即可从 Chromebook 中管理您存储的文档。您需要使用自己的 Microsoft 账号登录。</translation>
+ <translation id="1928696683969751773">更新</translation>
+ <translation id="1929343511231420085">任意串行端口</translation>
+@@ -1704,6 +1705,7 @@
+ <translation id="2300383962156589922">自定义和控制<ph name="APP_NAME" /></translation>
+ <translation id="2300434721407965566">电池电量充到 80% 时停止充电，帮助延长电池寿命。</translation>
+ <translation id="2301382460326681002">扩展程序根目录无效。</translation>
++<translation id="2303743771304269479">查看更新</translation>
+ <translation id="2304820083631266885">行星</translation>
+ <translation id="2305202347479035002">运作方式</translation>
+ <translation id="2306794767168143227">保存到此设备上的 <ph name="BRAND" /></translation>
+@@ -3742,6 +3744,7 @@
+ <translation id="3803367742635802571">您访问的网站可能会停止按预期运行</translation>
+ <translation id="380408572480438692">启用性能数据收集功能有助于 Google 逐步改进系统。除非您提交反馈报告 (Alt-Shift-I) 并在其中包含性能数据，否则，系统不会发送任何数据。您随时可以返回此页停用性能数据收集功能。</translation>
+ <translation id="3805079316250491151">新按键名称</translation>
++<translation id="3805424199044041702">无法检查更新</translation>
+ <translation id="3807249107536149332">登录屏幕中不允许使用“<ph name="EXTENSION_NAME" />”（扩展程序 ID 为“<ph name="EXTENSION_ID" />”）。</translation>
+ <translation id="3807747707162121253">取消(&amp;C)</translation>
+ <translation id="3808202562160426447">调暗背景内容</translation>
+@@ -5509,6 +5512,7 @@
+ <translation id="5173668317844998239">向您的安全密钥中添加指纹和删除其中保存的指纹</translation>
+ <translation id="5174169235862638850">已将密码复制到剪贴板</translation>
+ <translation id="517488401359338823">解锁安全设备</translation>
++<translation id="5175097313245533308">项目地址</translation>
+ <translation id="5177479852722101802">仍然禁止访问摄像头和麦克风</translation>
+ <translation id="5178667623289523808">查找上一个</translation>
+ <translation id="5179428098696668914">关闭 AI 播放功能</translation>
+diff --git a/chrome/app/resources/generated_resources_zh-HK.xtb b/chrome/app/resources/generated_resources_zh-HK.xtb
+index 329f589cca..3ce8925a2d 100644
+--- a/chrome/app/resources/generated_resources_zh-HK.xtb
++++ b/chrome/app/resources/generated_resources_zh-HK.xtb
+@@ -1231,6 +1231,7 @@
+ <translation id="1927075772688962338">固定閱讀模式</translation>
+ <translation id="1927632033341042996">指紋 <ph name="NEW_FINGER_NUMBER" /></translation>
+ <translation id="192817607445937251">螢幕鎖定 PIN</translation>
++<translation id="1928291730605861008">問題回報</translation>
+ <translation id="192858925209436740">將 OneDrive 連線至「檔案」應用程式，即可透過 Chromebook 管理已儲存的文件。請使用 Microsoft 帳戶登入。</translation>
+ <translation id="1928696683969751773">更新</translation>
+ <translation id="1929343511231420085">任何序列連接埠</translation>
+@@ -1718,6 +1719,7 @@
+ <translation id="2300383962156589922">自訂和控制 <ph name="APP_NAME" /></translation>
+ <translation id="2300434721407965566">「充電至 80% 停止」功能有助延長電池壽命。</translation>
+ <translation id="2301382460326681002">擴充功能根目錄無效。</translation>
++<translation id="2303743771304269479">查看更新</translation>
+ <translation id="2304820083631266885">行星</translation>
+ <translation id="2305202347479035002">運作方式</translation>
+ <translation id="2306794767168143227">儲存至此裝置上的 <ph name="BRAND" /></translation>
+@@ -3758,6 +3760,7 @@
+ <translation id="3803367742635802571">您瀏覽的網站可能無法正常運作</translation>
+ <translation id="380408572480438692">啟用效能數據收集功能可協助 Google 持續改善系統。除非您提交意見反映報告 (Alt-Shift-I) 並在其中包含效能數據，否則 Google 不會收到任何相關數據。您可以隨時返回這個螢幕停用收集功能。</translation>
+ <translation id="3805079316250491151">新按鈕名稱</translation>
++<translation id="3805424199044041702">無法檢查更新</translation>
+ <translation id="3807249107536149332"><ph name="EXTENSION_NAME" /> (擴充程式 ID：「<ph name="EXTENSION_ID" />」) 無法在登入畫面使用。</translation>
+ <translation id="3807747707162121253">取消(&amp;C)</translation>
+ <translation id="3808202562160426447">調暗背景內容</translation>
+@@ -5526,6 +5529,7 @@
+ <translation id="5173668317844998239">新增及刪除安全密鑰上儲存的指紋</translation>
+ <translation id="5174169235862638850">密碼已複製到剪貼簿</translation>
+ <translation id="517488401359338823">解鎖安全裝置</translation>
++<translation id="5175097313245533308">專案網址</translation>
+ <translation id="5177479852722101802">繼續封鎖存取相機和麥克風</translation>
+ <translation id="5178667623289523808">尋找上一個項目</translation>
+ <translation id="5179428098696668914">關閉 AI 播放功能</translation>
+diff --git a/chrome/app/resources/generated_resources_zh-TW.xtb b/chrome/app/resources/generated_resources_zh-TW.xtb
+index 608870472d..7bf257e69c 100644
+--- a/chrome/app/resources/generated_resources_zh-TW.xtb
++++ b/chrome/app/resources/generated_resources_zh-TW.xtb
+@@ -1222,6 +1222,7 @@
+ <translation id="1927075772688962338">固定閱讀模式</translation>
+ <translation id="1927632033341042996">指紋 <ph name="NEW_FINGER_NUMBER" /></translation>
+ <translation id="192817607445937251">螢幕鎖定 PIN 碼</translation>
++<translation id="1928291730605861008">問題回報</translation>
+ <translation id="192858925209436740">將 OneDrive 連結至「檔案」應用程式，即可透過 Chromebook 管理已儲存的文件。請使用 Microsoft 帳戶登入。</translation>
+ <translation id="1928696683969751773">更新</translation>
+ <translation id="1929343511231420085">所有序列埠</translation>
+@@ -1706,6 +1707,7 @@
+ <translation id="2300383962156589922">自訂及控制 <ph name="APP_NAME" /></translation>
+ <translation id="2300434721407965566">充電到 80% 時停止，有助延長電池壽命。</translation>
+ <translation id="2301382460326681002">擴充功能根目錄無效。</translation>
++<translation id="2303743771304269479">查看更新</translation>
+ <translation id="2304820083631266885">行星</translation>
+ <translation id="2305202347479035002">運作方式</translation>
+ <translation id="2306794767168143227">儲存至這部裝置的 <ph name="BRAND" /></translation>
+@@ -3745,6 +3747,7 @@
+ <translation id="3803367742635802571">你造訪的網站可能無法正常運作</translation>
+ <translation id="380408572480438692">啟用成效資料收集功能可協助 Google 持續改善系統。除非你提交意見回饋報告 (Alt-Shift-I) 並在其中包含成效資料，否則 Google 不會收到任何相關資料。你可以隨時回到這個畫面停用收集功能。</translation>
+ <translation id="3805079316250491151">新按鈕名稱</translation>
++<translation id="3805424199044041702">無法檢查更新</translation>
+ <translation id="3807249107536149332"><ph name="EXTENSION_NAME" /> (擴充功能 ID：「<ph name="EXTENSION_ID" />」) 無法在登入畫面使用。</translation>
+ <translation id="3807747707162121253">取消(&amp;C)</translation>
+ <translation id="3808202562160426447">調暗背景內容</translation>
+@@ -5509,6 +5512,7 @@
+ <translation id="5173668317844998239">新增及刪除安全金鑰上儲存的指紋</translation>
+ <translation id="5174169235862638850">密碼已複製到剪貼簿</translation>
+ <translation id="517488401359338823">解鎖安全裝置</translation>
++<translation id="5175097313245533308">專案網址</translation>
+ <translation id="5177479852722101802">繼續封鎖存取攝影機和麥克風</translation>
+ <translation id="5178667623289523808">尋找上一個項目</translation>
+ <translation id="5179428098696668914">關閉 AI 播放功能</translation>
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
-index 6f068f9b51..0a27018f09 100644
+index 6f068f9b51..b122d0dfea 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
-@@ -185,12 +185,12 @@
+@@ -50,6 +50,23 @@
+     </if>
+
+     <!-- About Page -->
++    <if expr="is_ohos">
++      <message name="IDS_SETTINGS_ABOUT_OHOS_PROJECT" desc="Link to the project repository on GitHub">
++        Project repository
++      </message>
++      <message name="IDS_SETTINGS_ABOUT_OHOS_ISSUES" desc="Link to the issue tracker on GitHub">
++        Issue tracker
++      </message>
++      <message name="IDS_SETTINGS_ABOUT_OHOS_VIEW_RELEASE" desc="Button opening the latest release page">
++        View release
++      </message>
++      <message name="IDS_SETTINGS_ABOUT_OHOS_UPDATE_AVAILABLE" desc="Status when a newer release is available">
++        Update available
++      </message>
++      <message name="IDS_SETTINGS_ABOUT_OHOS_UPDATE_FAILED" desc="Status when checking for a new release fails">
++        Check for updates failed
++      </message>
++    </if>
+     <message name="IDS_SETTINGS_ABOUT_PAGE_BROWSER_VERSION" desc="The text label describing the version of the browser, example: Version 57.0.2937.0-r123456 (Developer Build) unknown (64-bit). The suffix of the version (eg. '-r123456') exists only in limited cases.)">
+       Version <ph name="PRODUCT_VERSION">$1<ex>15.0.865.0</ex></ph><ph name="PRODUCT_VERSION_SUFFIX">$2<ex>-r123456</ex></ph>  (<ph name="PRODUCT_CHANNEL">$3<ex>Developer Build</ex></ph>) <ph name="PRODUCT_MODIFIER">$4</ph> <ph name="PRODUCT_VERSION_BITS">$5</ph>
+     </message>
+@@ -185,12 +202,12 @@
          Show a quick highlight on the focused object
        </message>
      </if>
@@ -470,7 +602,7 @@ index 6f068f9b51..0a27018f09 100644
        <message name="IDS_SETTINGS_OVERSCROLL_HISTORY_NAVIGATION_SUBTITLE" desc="Subtitle for the overscroll history navigation setting, which allows you to navigate back and forward by swiping left or right with a touch device.">
          Navigate back and forward with a swipe gesture
        </message>
-@@ -232,7 +232,7 @@
+@@ -232,7 +249,7 @@
          Theme
        </message>
      </if>
@@ -479,7 +611,7 @@ index 6f068f9b51..0a27018f09 100644
        <message name="IDS_SETTINGS_GTK_THEME" desc="Text of the label describing the system (GTK) browser theme on Linux">
          GTK
        </message>
-@@ -1890,6 +1890,14 @@
+@@ -1890,6 +1907,14 @@
      </message>
  
      <!-- Secure Connections -->
@@ -7630,6 +7762,191 @@ index 6d72fae068..69fd61d74e 100644
    private switchBiometricAuthBeforeFillingState_(e: Event) {
      const biometricAuthenticationForFillingToggle =
          e.target as PrefToggleButtonElement;
+diff --git a/chrome/browser/resources/settings/about_page/about_page.html.ts b/chrome/browser/resources/settings/about_page/about_page.html.ts
+index b9ac4e634f..48c44921ae 100644
+--- a/chrome/browser/resources/settings/about_page/about_page.html.ts
++++ b/chrome/browser/resources/settings/about_page/about_page.html.ts
+@@ -40,11 +40,13 @@ export function getHtml(this: SettingsAboutPageElement) {
+         <div role="alert" aria-live="polite"
+             .innerHTML="${this.getUpdateStatusMessage_()}">
+         </div>
++<if expr="not is_ohos">
+         <a ?hidden="${!this.shouldShowLearnMoreLink_()}" target="_blank"
+             href="https://support.google.com/chrome?p=update_error"
+             aria-label="$i18nPolymer{aboutLearnMoreUpdatingErrors}">
+           $i18n{learnMore}
+         </a>
++</if>
+       </div>
+       <span id="deprecationWarning"
+           ?hidden="${!this.obsoleteSystemInfo_.obsolete}">
+@@ -58,6 +60,18 @@ export function getHtml(this: SettingsAboutPageElement) {
+       <div class="secondary">$i18n{aboutBrowserVersion}</div>
+     </div>
+ <if expr="not is_chromeos">
++<if expr="is_ohos">
++    ${this.isReleaseAvailable_() ? html`
++      <cr-button id="release" @click="${this.onReleaseClick_}">
++        $i18n{aboutViewRelease}
++      </cr-button>
++    ` : ''}
++    ${this.shouldShowLearnMoreLink_() ? html`
++      <cr-button id="retryUpdate" @click="${this.onRetryClick_}">
++        $i18n{retry}
++      </cr-button>
++    ` : ''}
++</if>
+     <div class="separator" ?hidden="${!this.showButtonContainer_}"></div>
+     <span id="buttonContainer" ?hidden="${!this.showButtonContainer_}">
+       <cr-button id="relaunch" ?hidden="${!this.showRelaunch_}"
+@@ -91,6 +105,12 @@ export function getHtml(this: SettingsAboutPageElement) {
+ </if>
+   <cr-link-row class="hr" id="help" @click="${this.onHelpClick_}"
+       label="$i18n{aboutGetHelpUsingChrome}" external></cr-link-row>
++<if expr="is_ohos">
++  <cr-link-row class="hr" id="project" @click="${this.onProjectClick_}"
++      label="$i18n{aboutProject}" external></cr-link-row>
++  <cr-link-row class="hr" id="issues" @click="${this.onIssuesClick_}"
++      label="$i18n{aboutIssues}" external></cr-link-row>
++</if>
+ <if expr="_google_chrome">
+   <cr-link-row class="hr" id="reportIssue" @click="${this.onReportIssueClick_}"
+       ?hidden="${!this.feedbackAllowedPref_?.value}"
+diff --git a/chrome/browser/resources/settings/about_page/about_page.ts b/chrome/browser/resources/settings/about_page/about_page.ts
+index aaaf8c6e7e..3e705d84c6 100644
+--- a/chrome/browser/resources/settings/about_page/about_page.ts
++++ b/chrome/browser/resources/settings/about_page/about_page.ts
+@@ -22,7 +22,7 @@ import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_
+ import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
+ import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
+ import {assert} from 'chrome://resources/js/assert.js';
+-// <if expr="_google_chrome">
++// <if expr="_google_chrome or is_ohos">
+ import {OpenWindowProxyImpl} from 'chrome://resources/js/open_window_proxy.js';
+ // </if>
+ import {sanitizeInnerHtml} from 'chrome://resources/js/parse_html_subset.js';
+@@ -31,6 +31,11 @@ import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+
+ import {loadTimeData} from '../i18n_setup.js';
+ import {RelaunchMixinLit, RestartType} from '../relaunch_mixin_lit.js';
++// <if expr="is_ohos">
++import {routes} from '../route.js';
++import type {Route} from '../router.js';
++import {Router} from '../router.js';
++// </if>
+ import type {SettingsPlugin} from '../settings_main/settings_plugin.js';
+
+ import {getCss} from './about_page.css.js';
+@@ -48,6 +53,10 @@ export const ABOUT_PAGE_PRIVACY_POLICY_URL: string =
+     'https://policies.google.com/privacy';
+ // </if>
+
++// <if expr="is_ohos">
++const PROJECT_URL = 'https://github.com/nimmi114514/chromium-desktop-ohos';
++// </if>
++
+ export interface SettingsAboutPageElement {
+   $: {
+     productLogo: HTMLImageElement,
+@@ -146,6 +155,13 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+     // </if>
+   }
+
++  // <if expr="is_ohos">
++  override disconnectedCallback() {
++    super.disconnectedCallback();
++    Router.getInstance().removeObserver(this);
++  }
++  // </if>
++
+   // <if expr="not is_chromeos">
+   override willUpdate(changedProperties: PropertyValues<this>) {
+     super.willUpdate(changedProperties);
+@@ -189,9 +205,46 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+         'promotion-state-changed',
+         this.onPromoteUpdaterStatusChanged_.bind(this));
+     // </if>
++    // <if expr="not is_ohos">
+     this.aboutBrowserProxy_.refreshUpdateStatus();
++    // </if>
++    // <if expr="is_ohos">
++    Router.getInstance().addObserver(this);
++    this.currentRouteChanged(Router.getInstance().getCurrentRoute());
++    // </if>
++  }
++
++  // <if expr="is_ohos">
++  currentRouteChanged(route: Route, oldRoute?: Route) {
++    // Settings search can mount About without the user visiting it.
++    if (route === routes.ABOUT && oldRoute !== route) {
++      this.aboutBrowserProxy_.refreshUpdateStatus();
++    }
++  }
++
++  protected isReleaseAvailable_(): boolean {
++    return this.checkStatus_(UpdateStatus.AVAILABLE);
+   }
+
++  protected onRetryClick_() {
++    if (Router.getInstance().getCurrentRoute() === routes.ABOUT) {
++      this.aboutBrowserProxy_.refreshUpdateStatus();
++    }
++  }
++
++  protected onProjectClick_() {
++    OpenWindowProxyImpl.getInstance().openUrl(PROJECT_URL);
++  }
++
++  protected onIssuesClick_() {
++    OpenWindowProxyImpl.getInstance().openUrl(PROJECT_URL + '/issues');
++  }
++
++  protected onReleaseClick_() {
++    OpenWindowProxyImpl.getInstance().openUrl(PROJECT_URL + '/releases/latest');
++  }
++  // </if>
++
+   private onUpdateStatusChanged_(event: UpdateStatusChangedEvent) {
+     this.currentUpdateStatusEvent_ = event;
+   }
+@@ -245,6 +298,12 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+
+   protected getUpdateStatusMessage_(): TrustedHTML {
+     switch (this.currentUpdateStatusEvent_!.status) {
++      // <if expr="is_ohos">
++      case UpdateStatus.AVAILABLE:
++        return this.i18nAdvanced('aboutUpdateAvailable');
++      case UpdateStatus.FAILED:
++        return this.i18nAdvanced('aboutUpdateFailed');
++      // </if>
+       case UpdateStatus.CHECKING:
+       case UpdateStatus.NEED_PERMISSION_TO_UPDATE:
+         return this.i18nAdvanced('aboutUpgradeCheckStarted');
+@@ -292,6 +351,10 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+     switch (this.currentUpdateStatusEvent_!.status) {
+       case UpdateStatus.DISABLED_BY_ADMIN:
+         return 'cr20:domain';
++      // <if expr="is_ohos">
++      case UpdateStatus.AVAILABLE:
++        return 'cr:download';
++      // </if>
+       case UpdateStatus.FAILED:
+         return 'cr:error-filled';
+       case UpdateStatus.UPDATED:
+diff --git a/chrome/browser/resources/settings/about_page/about_page_browser_proxy.ts b/chrome/browser/resources/settings/about_page/about_page_browser_proxy.ts
+index 10bea4664a..0f5f424054 100644
+--- a/chrome/browser/resources/settings/about_page/about_page_browser_proxy.ts
++++ b/chrome/browser/resources/settings/about_page/about_page_browser_proxy.ts
+@@ -17,6 +17,9 @@ export enum UpdateStatus {
+   UPDATING = 'updating',
+   NEARLY_UPDATED = 'nearly_updated',
+   UPDATED = 'updated',
++  // <if expr="is_ohos">
++  AVAILABLE = 'available',
++  // </if>
+   FAILED = 'failed',
+   FAILED_HTTP = 'failed_http',
+   FAILED_DOWNLOAD = 'failed_download',
 diff --git a/chrome/browser/resources/settings/privacy_page/security/security_page.html b/chrome/browser/resources/settings/privacy_page/security/security_page.html
 index f1ab677601..08688232be 100644
 --- a/chrome/browser/resources/settings/privacy_page/security/security_page.html
@@ -16348,18 +16665,195 @@ index 105d9e9726..960e8939cb 100644
  #endif
  
 diff --git a/chrome/browser/ui/webui/help/BUILD.gn b/chrome/browser/ui/webui/help/BUILD.gn
-index 45aa60407f..92badee622 100644
+index 45aa60407f..cce8f7de4e 100644
 --- a/chrome/browser/ui/webui/help/BUILD.gn
 +++ b/chrome/browser/ui/webui/help/BUILD.gn
-@@ -70,7 +70,7 @@ source_set("help") {
+@@ -70,6 +70,16 @@ source_set("help") {
      }
    }
  
--  if (is_linux) {
-+  if (is_linux || is_ohos) {
++  if (is_ohos) {
++    sources = [ "version_updater_ohos.cc" ]
++    deps += [
++      "//content/public/browser",
++      "//net",
++      "//services/network/public/cpp",
++      "//url",
++    ]
++  }
++
+   if (is_linux) {
      sources = [ "version_updater_basic.cc" ]
    }
- }
+diff --git a/chrome/browser/ui/webui/help/version_updater.h b/chrome/browser/ui/webui/help/version_updater.h
+index 4181d4e0d5..9b3d01e7df 100644
+--- a/chrome/browser/ui/webui/help/version_updater.h
++++ b/chrome/browser/ui/webui/help/version_updater.h
+@@ -32,6 +32,9 @@ class VersionUpdater {
+     UPDATING,
+     NEARLY_UPDATED,
+     UPDATED,
++#if BUILDFLAG(IS_OHOS)
++    AVAILABLE,  // User can open the release page. No install is pending.
++#endif
+     FAILED,
+     FAILED_OFFLINE,
+     FAILED_CONNECTION_TYPE_DISALLOWED,
+diff --git a/chrome/browser/ui/webui/help/version_updater_ohos.cc b/chrome/browser/ui/webui/help/version_updater_ohos.cc
+new file mode 100644
+index 0000000000..c212560212
+--- /dev/null
++++ b/chrome/browser/ui/webui/help/version_updater_ohos.cc
+@@ -0,0 +1,149 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/help/version_updater.h"
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <utility>
++
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "base/json/json_reader.h"
++#include "base/strings/string_util.h"
++#include "base/time/time.h"
++#include "base/values.h"
++#include "base/version.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/web_contents.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "services/network/public/cpp/simple_url_loader.h"
++#include "url/gurl.h"
++
++namespace {
++
++constexpr char kLatestRelease[] =
++    "https://api.github.com/repos/nimmi114514/chromium-desktop-ohos/releases/"
++    "latest";
++
++base::Version ParseVersion(std::string_view number) {
++  base::Version version(number);
++  if (!version.IsValid() || version.components().size() != 3 ||
++      version.GetString() != number) {
++    return {};
++  }
++  return version;
++}
++
++// Only a published release containing the desktop package can be offered.
++// Neither the asset URL nor other remote text is sent to WebUI.
++base::Version DesktopRelease(std::string_view body) {
++  const auto release = base::JSONReader::ReadDict(body, base::JSON_PARSE_RFC);
++  if (!release || release->FindBool("draft") != false ||
++      release->FindBool("prerelease") != false) {
++    return {};
++  }
++  const auto* tag = release->FindString("tag_name");
++  const auto* assets = release->FindList("assets");
++  if (!tag || !assets) {
++    return {};
++  }
++  for (const auto& asset : *assets) {
++    const auto* entry = asset.GetIfDict();
++    const auto* name = entry ? entry->FindString("name") : nullptr;
++    const auto* state = entry ? entry->FindString("state") : nullptr;
++    if (name && *name == "Chromium_desktop_unsigned.hap" && state &&
++        *state == "uploaded") {
++      std::string_view number(*tag);
++      if (number.starts_with('v')) {
++        number.remove_prefix(1);
++      }
++      return ParseVersion(number);
++    }
++  }
++  return {};
++}
++
++class VersionUpdaterOhos : public VersionUpdater {
++ public:
++  explicit VersionUpdaterOhos(content::WebContents* contents) {
++    if (contents) {
++      factory_ = contents->GetBrowserContext()
++                     ->GetDefaultStoragePartition()
++                     ->GetURLLoaderFactoryForBrowserProcess();
++    }
++  }
++
++  void CheckForUpdate(StatusCallback callback, PromoteCallback) override {
++    // The installed HAP and Chromium use independent version sequences.
++    const auto hap = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++        "ohos-hap-version");
++    const auto installed =
++        ParseVersion(std::string_view(hap).substr(0, hap.find('/')));
++    if (!installed.IsValid() || !factory_) {
++      callback.Run(FAILED, 0, false, false, {}, 0, {});
++      return;
++    }
++    callback.Run(CHECKING, 0, false, false, {}, 0, {});
++    constexpr auto annotation = net::DefineNetworkTrafficAnnotation(
++        "ohos_desktop_release_check", R"(
++          semantics {
++            sender: "Chromium for OHOS About page"
++            description: "Looks up the latest public desktop HAP release."
++            trigger: "The user visits About Chromium or retries the check."
++            data: "Request for public release metadata. The installed version "
++                  "is compared locally."
++            destination: OTHER
++            destination_other: "GitHub REST API"
++            user_data { type: NONE }
++            last_reviewed: "2026-12-31"
++          }
++          policy {
++            cookies_allowed: NO
++            setting: "Only runs when the user opens About Chromium."
++            policy_exception_justification: "User-initiated release check."
++          })");
++    auto request = std::make_unique<network::ResourceRequest>();
++    request->url = GURL(kLatestRelease);
++    request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++    request->redirect_mode = network::mojom::RedirectMode::kError;
++    request->headers.SetHeader("Accept", "application/vnd.github+json");
++    loader_ = network::SimpleURLLoader::Create(std::move(request), annotation);
++    loader_->SetTimeoutDuration(base::Seconds(10));
++    // Replacing the owned loader on re-entry cancels the previous callback.
++    loader_->DownloadToString(
++        factory_.get(),
++        base::BindOnce(
++            [](StatusCallback callback, base::Version installed,
++               std::optional<std::string> body) {
++              const auto latest = body ? DesktopRelease(*body) : base::Version();
++              if (!latest.IsValid()) {
++                callback.Run(FAILED, 0, false, false, {}, 0, {});
++              } else if (latest > installed) {
++                callback.Run(AVAILABLE, 0, false, false, latest.GetString(), 0,
++                             {});
++              } else {
++                callback.Run(UPDATED, 0, false, false, {}, 0, {});
++              }
++            },
++            std::move(callback), installed),
++        512 * 1024);
++  }
++
++ private:
++  scoped_refptr<network::SharedURLLoaderFactory> factory_;
++  std::unique_ptr<network::SimpleURLLoader> loader_;
++};
++
++}  // namespace
++
++std::unique_ptr<VersionUpdater> VersionUpdater::Create(
++    content::WebContents* web_contents) {
++  return std::make_unique<VersionUpdaterOhos>(web_contents);
++}
 diff --git a/chrome/browser/ui/webui/intro/BUILD.gn b/chrome/browser/ui/webui/intro/BUILD.gn
 index 254ac05222..52cc38c198 100644
 --- a/chrome/browser/ui/webui/intro/BUILD.gn
@@ -16593,6 +17087,32 @@ index 55cffbc5c8..ee5cee8150 100644
  }
  
  source_set("test_support") {
+diff --git a/chrome/browser/ui/webui/settings/about_handler.cc b/chrome/browser/ui/webui/settings/about_handler.cc
+index 2f0eca6dc9..d4d0d76731 100644
+--- a/chrome/browser/ui/webui/settings/about_handler.cc
++++ b/chrome/browser/ui/webui/settings/about_handler.cc
+@@ -252,6 +252,11 @@ std::string UpdateStatusToString(VersionUpdater::Status status) {
+     case VersionUpdater::NEARLY_UPDATED:
+       status_str = "nearly_updated";
+       break;
++#if BUILDFLAG(IS_OHOS)
++    case VersionUpdater::AVAILABLE:
++      status_str = "available";
++      break;
++#endif
+     case VersionUpdater::UPDATED:
+       status_str = "updated";
+       break;
+@@ -425,7 +430,8 @@ void AboutHandler::RegisterMessages() {
+ }
+
+ void AboutHandler::OnJavascriptAllowed() {
+-  apply_changes_from_upgrade_observer_ = true;
++  // OHOS checks releases only on entering About or explicitly retrying.
++  apply_changes_from_upgrade_observer_ = !BUILDFLAG(IS_OHOS);
+   version_updater_ = VersionUpdater::Create(web_ui()->GetWebContents());
+   policy_registrar_ = std::make_unique<policy::PolicyChangeRegistrar>(
+       g_browser_process->policy_service(),
 diff --git a/chrome/browser/ui/webui/settings/downloads_handler.cc b/chrome/browser/ui/webui/settings/downloads_handler.cc
 index f220871087..ce3ab7170a 100644
 --- a/chrome/browser/ui/webui/settings/downloads_handler.cc
@@ -16634,10 +17154,24 @@ index f220871087..ce3ab7170a 100644
  
  void DownloadsHandler::FileSelectionCanceled() {
 diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-index 42cc656636..b640698d46 100644
+index 42cc656636..221a037bac 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -2631,6 +2631,10 @@ void AddPrivacyStrings(content::WebUIDataSource* html_source,
+@@ -312,6 +312,13 @@ void AddAboutStrings(content::WebUIDataSource* html_source, Profile* profile) {
+   // Top level About Page strings.
+   static constexpr webui::LocalizedString kLocalizedStrings[] = {
+       {"aboutProductLogoAlt", IDS_SHORT_PRODUCT_LOGO_ALT_TEXT},
++#if BUILDFLAG(IS_OHOS)
++      {"aboutProject", IDS_SETTINGS_ABOUT_OHOS_PROJECT},
++      {"aboutIssues", IDS_SETTINGS_ABOUT_OHOS_ISSUES},
++      {"aboutViewRelease", IDS_SETTINGS_ABOUT_OHOS_VIEW_RELEASE},
++      {"aboutUpdateAvailable", IDS_SETTINGS_ABOUT_OHOS_UPDATE_AVAILABLE},
++      {"aboutUpdateFailed", IDS_SETTINGS_ABOUT_OHOS_UPDATE_FAILED},
++#endif
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+       {"aboutReportAnIssue", IDS_SETTINGS_ABOUT_PAGE_REPORT_AN_ISSUE},
+       {"aboutPrivacyPolicy", IDS_SETTINGS_ABOUT_PAGE_PRIVACY_POLICY},
+@@ -2631,6 +2638,10 @@ void AddPrivacyStrings(content::WebUIDataSource* html_source,
         IDS_SETTINGS_SECURE_CONNECTIONS_SECTION_TITLE},
        {"secureConnectionsSectionDescription",
         IDS_SETTINGS_SECURE_CONNECTIONS_SECTION_DESCRIPTION},
@@ -16648,7 +17182,7 @@ index 42cc656636..b640698d46 100644
        {"httpsOnlyModeTitle", IDS_SETTINGS_HTTPS_ONLY_MODE},
        {"httpsOnlyModeDescription", IDS_SETTINGS_HTTPS_ONLY_MODE_DESCRIPTION},
        {"httpsOnlyModeDescriptionAdvancedProtection",
-@@ -2900,6 +2904,12 @@ void AddPrivacyStrings(content::WebUIDataSource* html_source,
+@@ -2900,6 +2911,12 @@ void AddPrivacyStrings(content::WebUIDataSource* html_source,
    html_source->AddString("relatedWebsiteSetsLearnMoreURL",
                           chrome::kRelatedWebsiteSetsLearnMoreURL);
  
