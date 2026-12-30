@@ -69,6 +69,40 @@ index 83f427c5ec..7cd6946f04 100644
  #elif BUILDFLAG(IS_IOS)
    return "iPhone";
  #else
+diff --git a/third_party/blink/renderer/core/frame/web_local_frame_impl.cc b/third_party/blink/renderer/core/frame/web_local_frame_impl.cc
+index 2e2dae1ff4..97a9080636 100644
+--- a/third_party/blink/renderer/core/frame/web_local_frame_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_local_frame_impl.cc
+@@ -1714,8 +1714,28 @@ void WebLocalFrameImpl::MoveRangeSelectionExtent(const gfx::Point& point) {
+   GetFrame()->GetDocument()->UpdateStyleAndLayout(
+       DocumentUpdateReason::kSelection);
+
++  gfx::Point target = point;
++#if BUILDFLAG(IS_OHOS)
++  // RevealSelection alone stops when there is whitespace after the
++  // last visible word. Scroll the same layout box as drag selection,
++  // then resolve the extent again against the updated viewport.
++  auto& viewport = GetFrame()->GetPage()->GetVisualViewport();
++  const int height = viewport.Size().height();
++  if (height > 0 && (point.y() < 0 || point.y() >= height)) {
++    auto selection = GetFrame()->Selection().ComputeVisibleSelectionInDomTree();
++    Node* focus = selection.IsRange() ? selection.Focus().AnchorNode() : nullptr;
++    if (focus && focus->GetLayoutObject()) {
++      if (auto* box = LayoutBox::FindAutoscrollable(focus->GetLayoutObject(),
++                                                   false)) {
++        box->Autoscroll(PhysicalOffset::FromPointFRound(
++            viewport.ViewportToRootFrame(gfx::PointF(point))));
++        target.set_y(std::clamp(point.y(), 0, height - 1));
++      }
++    }
++  }
++#endif
+   GetFrame()->Selection().MoveRangeSelectionExtent(
+-      GetFrame()->View()->ViewportToFrame(point));
++      GetFrame()->View()->ViewportToFrame(target));
+ }
+
+ void WebLocalFrameImpl::MoveRangeSelection(
 diff --git a/third_party/blink/renderer/core/inspector/main_thread_debugger.cc b/third_party/blink/renderer/core/inspector/main_thread_debugger.cc
 index 7b0b561c8f..508dd9a1a9 100644
 --- a/third_party/blink/renderer/core/inspector/main_thread_debugger.cc

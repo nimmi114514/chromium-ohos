@@ -1,5 +1,5 @@
 {
-  "created": "2026-12-27T16:16:21.967662+00:00",
+  "created": "2026-12-30T16:54:19.161046+00:00",
   "chromiumVersion": "158.0.8116.0",
   "chromiumRevision": "566635fe3ce2912169a6ca76a00a7ee1d8e400e9",
   "api": 26,
@@ -10,13 +10,13 @@
   "runtimeValidation": "pending",
   "hap": {
     "path": "chromium-158.0.8116.0-ohos-api26-arm64-release-signed.hap",
-    "size": 193351470,
-    "sha256": "e5746b841b16811507b39c7f51ad0c10eec1576d3a02f998ecd97cef03c0e74e"
+    "size": 193363337,
+    "sha256": "b941146fb65f4f7c2d58288b57a49d764eb58e3b75a04a0c8affeadee829d834"
   },
   "unsignedHap": {
     "path": "chromium-158.0.8116.0-ohos-api26-arm64-release-unsigned.hap",
-    "size": 193299588,
-    "sha256": "ad4e0aabc007cc81b0f51ad8b42efae18e7c702f741b78532f9c78d6e0b5e17c"
+    "size": 193311158,
+    "sha256": "461251372c2eff1841752db37482c21b756ac8a5acda90c45b109589eb72066f"
   },
   "nativeLibraries": [
     {
@@ -31,10 +31,10 @@
     },
     {
       "path": "libs/arm64-v8a/libchrome_main_web.so",
-      "sha256": "500836ce69a92a8695571f6090483c7907670366d0cc23258c2419b7be45b1f4",
+      "sha256": "a444496647c3878a10673221fa405aa1b11d7917d8bfb73bbf5cce4559ca0037",
       "sizeBytes": 254106632,
       "zipCompressionMethod": 8,
-      "buildSourceSha256": "0e651d8141bd267398f2ac21970b158c271a41d493fabfdd4929f9816a023ad6",
+      "buildSourceSha256": "858ff53981b61f5b3b990a08cc608d33c6f9d3417d358aab71584e34630775cd",
       "allocatedSectionsMatchBuild": true,
       "allocatedSectionsChecked": 27,
       "symbolsStripped": true
@@ -42,7 +42,7 @@
   ],
   "nativeBuildIds": {
     "libadapter.so": "2f466aba1ee8952cdd730033019bd379666b58b6",
-    "libchrome_main_web.so": "c4b74c2a02262937ecc1b11e858c4ce5d455fed9"
+    "libchrome_main_web.so": "b3ef4695deee591f94bc10ce9a09a31a84fd5777"
   },
   "resources": [
     {
@@ -52,8 +52,8 @@
     },
     {
       "path": "resources/resfile/resources.pak",
-      "sha256": "5ea8ca0a52555471c7b51e50b5510ed2f9de70bf4ae82837c5c6cc11113e308c",
-      "sizeBytes": 21143756
+      "sha256": "584bf28d05918e783877007d9e15d7af40a4ca5a2ece481ea6ee762e76c2c679",
+      "sizeBytes": 21144744
     },
     {
       "path": "resources/resfile/chrome_100_percent.pak",
@@ -72,8 +72,8 @@
     },
     {
       "path": "resources/resfile/locales/af.pak",
-      "sha256": "58bc5d115b4d92680d7b877bf0148647d04860d095a934593d42deeee2709fff",
-      "sizeBytes": 647360
+      "sha256": "9d457de801080b28b7dc79b82266b06536869cd54f4014c4689e29df91c013b2",
+      "sizeBytes": 647481
     },
     {
       "path": "resources/resfile/locales/af_FEMININE.pak",
@@ -92,8 +92,8 @@
     },
     {
       "path": "resources/resfile/locales/am.pak",
-      "sha256": "e28b00bdf56e59ced6465100751db72a4d2d5492e577815dfc933c1803911f7d",
-      "sizeBytes": 1046827
+      "sha256": "2acb50fdee0c7826c56706c6e22b19d6032ba118fac15c83d88c45845fbbf489",
+      "sizeBytes": 1046946
     },
     {
       "path": "resources/resfile/locales/am_FEMININE.pak",
@@ -132,8 +132,8 @@
     },
     {
       "path": "resources/resfile/locales/ar.pak",
-      "sha256": "5262dafcbb96d7ce36f1ec61834d1134a71b3c26a10964f364500b11fe574508",
-      "sizeBytes": 1167563
+      "sha256": "dc742c9e6a0e0e31529e0f39a3810ba3951b5434782cd9da2761e79bde2cb9a1",
+      "sizeBytes": 1167688
     },
     {
       "path": "resources/resfile/locales/ar_FEMININE.pak",
@@ -152,8 +152,8 @@
     },
     {
       "path": "resources/resfile/locales/bg.pak",
-      "sha256": "e21d9c81a1f4c48801f749266bd7459ba6a9ce2055a6755d5de3e02dbf434bae",
-      "sizeBytes": 1198863
+      "sha256": "56a9ff8dc60abaa060d32a85cc9e9efff1cf5e16cd3cd300e805b19ca75a6c1d",
+      "sizeBytes": 1199000
     },
     {
       "path": "resources/resfile/locales/bg_FEMININE.pak",
@@ -172,8 +172,8 @@
     },
     {
       "path": "resources/resfile/locales/bn.pak",
-      "sha256": "bcb0b1cc03b986c5a666a9021236e4d5c38215f8ec8ebf0d1a201651988f76bf",
-      "sizeBytes": 1534279
+      "sha256": "55c034b86f9e43698616c88d3889a914608bc64a7fe581b2dbf4fbd0eebed6dd",
+      "sizeBytes": 1534410
     },
     {
       "path": "resources/resfile/locales/bn_FEMININE.pak",
@@ -192,8 +192,8 @@
     },
     {
       "path": "resources/resfile/locales/ca.pak",
-      "sha256": "4e41a96a8b83c5ac41d4af01e584cecd204f9dc44976e5ad5484063bd41b5372",
-      "sizeBytes": 738738
+      "sha256": "9e503a2206b1e0daa854d109c8dc4414ec934e17a77852a065e85e78bb9984fe",
+      "sizeBytes": 738870
     },
     {
       "path": "resources/resfile/locales/ca_FEMININE.pak",
@@ -212,8 +212,8 @@
     },
     {
       "path": "resources/resfile/locales/cs.pak",
-      "sha256": "610168634618b8c9796b61eb302a306329bbc5e0db26cf0a9f751eaa8c8627b0",
-      "sizeBytes": 763513
+      "sha256": "5945de83511305339ff57ed33e5123147773b4da2183a16cdbaa7cda7c0f8a75",
+      "sizeBytes": 763637
     },
     {
       "path": "resources/resfile/locales/cs_FEMININE.pak",
@@ -232,8 +232,8 @@
     },
     {
       "path": "resources/resfile/locales/da.pak",
-      "sha256": "0389af248b59a94f5860063c7af9a14b3f6e6507521432a42139fd2e14bd486d",
-      "sizeBytes": 685902
+      "sha256": "bd09aba6937faa4cdb11b5f5952d75dc2a9497a476e17615304fdb942ef33fde",
+      "sizeBytes": 686032
     },
     {
       "path": "resources/resfile/locales/da_FEMININE.pak",
@@ -252,8 +252,8 @@
     },
     {
       "path": "resources/resfile/locales/de.pak",
-      "sha256": "fa40a20a00c1b9c9aa7b44728fea25f760f18a61332c1d045f77b6fc965a6bc6",
-      "sizeBytes": 742286
+      "sha256": "dcd96ee46ee593302fbe74e1d3b9e0a8725578737c4bab3d26697f5ae9e6a40d",
+      "sizeBytes": 742400
     },
     {
       "path": "resources/resfile/locales/de_FEMININE.pak",
@@ -272,8 +272,8 @@
     },
     {
       "path": "resources/resfile/locales/el.pak",
-      "sha256": "f600abbc7945dbdf03a00ef929b3d7454b73bbdf37e99f5f366ec218c3098e1f",
-      "sizeBytes": 1315226
+      "sha256": "1e9f4d7aff1fe21d28ad514ccddbecf78647d6e8a35205d29b1630c4f43ffb87",
+      "sizeBytes": 1315375
     },
     {
       "path": "resources/resfile/locales/el_FEMININE.pak",
@@ -292,8 +292,8 @@
     },
     {
       "path": "resources/resfile/locales/en-GB.pak",
-      "sha256": "2794b644e7f8f8d0b22d06a81b7b5cca3e9507a3438368943ea2451640c9ac9f",
-      "sizeBytes": 591075
+      "sha256": "61f81bca3706155b2469b3cbd48ed6293c6384cbbb72faf9c2c6b9fa467df5a4",
+      "sizeBytes": 591188
     },
     {
       "path": "resources/resfile/locales/en-GB_FEMININE.pak",
@@ -312,8 +312,8 @@
     },
     {
       "path": "resources/resfile/locales/en-US.pak",
-      "sha256": "59a1bcfa9838f141c145bd34992a001e62f4379ebdb556cb40546b53dc74b4ae",
-      "sizeBytes": 598711
+      "sha256": "3d743a95457f0d72bf34a1f57e6c4b4dc9acf7b3622774360fad455cff28ce00",
+      "sizeBytes": 598824
     },
     {
       "path": "resources/resfile/locales/en-US_FEMININE.pak",
@@ -352,8 +352,8 @@
     },
     {
       "path": "resources/resfile/locales/es-419.pak",
-      "sha256": "27bf57e7af44d6700b86980c3d17900f24f8790384760bc1443d958bdaa83916",
-      "sizeBytes": 723577
+      "sha256": "0d52ded206ab9cffb7f425815cd14ae8ab3090c2bb29f93a764449311abef513",
+      "sizeBytes": 723699
     },
     {
       "path": "resources/resfile/locales/es-419_FEMININE.pak",
@@ -372,8 +372,8 @@
     },
     {
       "path": "resources/resfile/locales/es.pak",
-      "sha256": "aac84db50ccf192cf3595cd2dab393e7b6592c65f0fa445f8fc099fc97d209a4",
-      "sizeBytes": 718166
+      "sha256": "c15f99d86d7ef2ec1356975f481b91e61179fe9cccfda0f3ddc7b78d86c07885",
+      "sizeBytes": 718288
     },
     {
       "path": "resources/resfile/locales/es_FEMININE.pak",
@@ -392,8 +392,8 @@
     },
     {
       "path": "resources/resfile/locales/et.pak",
-      "sha256": "d851f173f02822bbe242bda2d7e683810283c9c7aa3ccca567bf66141b58190c",
-      "sizeBytes": 658808
+      "sha256": "c04a29e359fa95b0f197bf9d4eb55a29e1f8cccd8123067376b58da9d9b09c1c",
+      "sizeBytes": 658928
     },
     {
       "path": "resources/resfile/locales/et_FEMININE.pak",
@@ -412,8 +412,8 @@
     },
     {
       "path": "resources/resfile/locales/fa.pak",
-      "sha256": "69694e55006a1377095757ea2c9cfd689b32c9d70e5be480fed0d8dca8c54d31",
-      "sizeBytes": 1086373
+      "sha256": "c1d7faddea6a41fafe9771c1a6434f02a274be66cb5e84e9d9e7ee1e113ca25a",
+      "sizeBytes": 1086515
     },
     {
       "path": "resources/resfile/locales/fa_FEMININE.pak",
@@ -432,8 +432,8 @@
     },
     {
       "path": "resources/resfile/locales/fi.pak",
-      "sha256": "2df297fd36590a0f39930cf6d92013a16419d5c13f0f1fb750e206bca5e1f5d6",
-      "sizeBytes": 670419
+      "sha256": "7fd5026fb90c9cea6f9355e664e3045706b4d1174590c97b19c08856182ed83c",
+      "sizeBytes": 670536
     },
     {
       "path": "resources/resfile/locales/fi_FEMININE.pak",
@@ -452,8 +452,8 @@
     },
     {
       "path": "resources/resfile/locales/fil.pak",
-      "sha256": "e8afc1a8c6813c4e58a00bbb080f211bced3caf242d04bea186c98e8271d1100",
-      "sizeBytes": 757185
+      "sha256": "dd5a4e08d48d714e0ecea7388bb948bb54e9db1a7855d1c09f8bbc23fe8875ec",
+      "sizeBytes": 757305
     },
     {
       "path": "resources/resfile/locales/fil_FEMININE.pak",
@@ -472,8 +472,8 @@
     },
     {
       "path": "resources/resfile/locales/fr.pak",
-      "sha256": "24f35095e90b01bc6d62f3c1e316514ff681e48cea571251dadda0acc2937274",
-      "sizeBytes": 787677
+      "sha256": "0346d39869addaa2d90eb2dcbaa9ac8218cf43122033d13b06612506529fe233",
+      "sizeBytes": 787797
     },
     {
       "path": "resources/resfile/locales/fr_FEMININE.pak",
@@ -492,8 +492,8 @@
     },
     {
       "path": "resources/resfile/locales/gu.pak",
-      "sha256": "2a88a309625be8a4f6fd07d3cf79ed1fe7a79df2c027f4b4cf682ddd9a0fbc5d",
-      "sizeBytes": 1522044
+      "sha256": "93fd7448654ace3c80be0989495614dbabbe5bc450cace670264dc3fec9275b3",
+      "sizeBytes": 1522182
     },
     {
       "path": "resources/resfile/locales/gu_FEMININE.pak",
@@ -512,8 +512,8 @@
     },
     {
       "path": "resources/resfile/locales/he.pak",
-      "sha256": "f48c2c10ea738dfd33862d2ad8a2a3bb946e882f259d1beb572891e3112ca3ab",
-      "sizeBytes": 955609
+      "sha256": "3d1589dcbcfdd445e5907b8de03b6b5415c94279a54db9d7359dda6cbf455b41",
+      "sizeBytes": 955730
     },
     {
       "path": "resources/resfile/locales/he_FEMININE.pak",
@@ -532,8 +532,8 @@
     },
     {
       "path": "resources/resfile/locales/hi.pak",
-      "sha256": "dc2051a42d24d0e4dbf6503e3cb47c90071ab92b2073f0922fd3c2494fbd63c5",
-      "sizeBytes": 1625097
+      "sha256": "e6bb9d5d1f13e46c61207ff2a18d9ecc5b396c09ad4dba7b9e9c6fa10ee7ff48",
+      "sizeBytes": 1625232
     },
     {
       "path": "resources/resfile/locales/hi_FEMININE.pak",
@@ -552,8 +552,8 @@
     },
     {
       "path": "resources/resfile/locales/hr.pak",
-      "sha256": "1df115716e42ea5cc61c7ba64c853f35abbacc11bd4c055d1eed2c78dba6f51a",
-      "sizeBytes": 734455
+      "sha256": "fa415c34032aae54236489704751e8ff3156da75bf226442f0e9d40e1e28a367",
+      "sizeBytes": 734575
     },
     {
       "path": "resources/resfile/locales/hr_FEMININE.pak",
@@ -572,8 +572,8 @@
     },
     {
       "path": "resources/resfile/locales/hu.pak",
-      "sha256": "d632e4dcbe00d1fa04b449abe9c481ce8957b8e4fef333cedffee26f9728a894",
-      "sizeBytes": 781294
+      "sha256": "d4739c109d297b95bccaa6045c1421c54fc4fda0137f50330b1eb2c4c1d1793c",
+      "sizeBytes": 781422
     },
     {
       "path": "resources/resfile/locales/hu_FEMININE.pak",
@@ -592,8 +592,8 @@
     },
     {
       "path": "resources/resfile/locales/id.pak",
-      "sha256": "4016134efe8657f78a5030cc621cd2f68100775e02b5fcab97e8c700d4c58e4c",
-      "sizeBytes": 650226
+      "sha256": "3ffe791eaac438807251cb828f21d182cc31f3c577c1f6493bcf893f8fc0285e",
+      "sizeBytes": 650338
     },
     {
       "path": "resources/resfile/locales/id_FEMININE.pak",
@@ -612,8 +612,8 @@
     },
     {
       "path": "resources/resfile/locales/it.pak",
-      "sha256": "df0407b38f082a5be263bb37f62aa3f426da72edf437679fad963f31e1cd14d5",
-      "sizeBytes": 714216
+      "sha256": "88cb0add00a7b25018cea8e40b90fdd593959843f1942b2bf84beb1591b44826",
+      "sizeBytes": 714338
     },
     {
       "path": "resources/resfile/locales/it_FEMININE.pak",
@@ -632,8 +632,8 @@
     },
     {
       "path": "resources/resfile/locales/ja.pak",
-      "sha256": "2c3ff24903958049edfdc023e76c4513146f6d2cec50d1df9605077ff52e353b",
-      "sizeBytes": 865424
+      "sha256": "0a5e97bd2780a56d58c4b412ff0e80292676acb31a176e095e7a0580d3946b16",
+      "sizeBytes": 865554
     },
     {
       "path": "resources/resfile/locales/ja_FEMININE.pak",
@@ -652,8 +652,8 @@
     },
     {
       "path": "resources/resfile/locales/kn.pak",
-      "sha256": "ad05bcfdf0174a3db89e95f21dfd0166185bd724553564f305a5a55dd3df66c0",
-      "sizeBytes": 1746910
+      "sha256": "7c3d21131b700c5d87a0406f94540a6a61871c4b475d3b133c63dcbbac22a19e",
+      "sizeBytes": 1747062
     },
     {
       "path": "resources/resfile/locales/kn_FEMININE.pak",
@@ -672,8 +672,8 @@
     },
     {
       "path": "resources/resfile/locales/ko.pak",
-      "sha256": "f6d7d3141d3b43fb0e261daf915b21feb48d792bbe6820a143d5e315ef427982",
-      "sizeBytes": 738344
+      "sha256": "763abdb04b663ca262a24788b567792e7ea43494c917b3deda286729c776adf5",
+      "sizeBytes": 738460
     },
     {
       "path": "resources/resfile/locales/ko_FEMININE.pak",
@@ -692,8 +692,8 @@
     },
     {
       "path": "resources/resfile/locales/lt.pak",
-      "sha256": "b897fc6269df051095a9d7c06cbee92d5fd3eed851423c6d8d190892ce9d58a8",
-      "sizeBytes": 799282
+      "sha256": "ff14165fa94c37ca3e1bc44b1d06a1ad288c24bb661b2da3ecf027fea1831d61",
+      "sizeBytes": 799399
     },
     {
       "path": "resources/resfile/locales/lt_FEMININE.pak",
@@ -712,8 +712,8 @@
     },
     {
       "path": "resources/resfile/locales/lv.pak",
-      "sha256": "2c3b24ab9b0e127397f4a3920acaccfd7252ed7f19076b2d19447315186f9456",
-      "sizeBytes": 794794
+      "sha256": "fd20a1c6189ca286e5490dda0ad6eab17007f67260c701037c473f94d9773f7a",
+      "sizeBytes": 794917
     },
     {
       "path": "resources/resfile/locales/lv_FEMININE.pak",
@@ -732,8 +732,8 @@
     },
     {
       "path": "resources/resfile/locales/ml.pak",
-      "sha256": "300803fd41fe1f3b3f393143e7b90cc02075d68e1a62329eb60da79b36b95b1f",
-      "sizeBytes": 1788948
+      "sha256": "873e6d8eb96dbe5fae5ed94f3e420f6566064f63618b45a97230b262690fc7fb",
+      "sizeBytes": 1789100
     },
     {
       "path": "resources/resfile/locales/ml_FEMININE.pak",
@@ -752,8 +752,8 @@
     },
     {
       "path": "resources/resfile/locales/mr.pak",
-      "sha256": "a467802bd4b662504f17064933c798bd143cc5353b82da2738ee74fbcc97fd97",
-      "sizeBytes": 1487097
+      "sha256": "1ed2006c12b4264b2b61fd48819afe138317abf16c8a5677662ef51bbc513f65",
+      "sizeBytes": 1487238
     },
     {
       "path": "resources/resfile/locales/mr_FEMININE.pak",
@@ -772,8 +772,8 @@
     },
     {
       "path": "resources/resfile/locales/ms.pak",
-      "sha256": "754716bc582cd736ccabdac2e65df8130ac8cd8713c0f83f0c992790b8c795f4",
-      "sizeBytes": 684770
+      "sha256": "b7195fb9f5bb35b68bdde17a5c150959472d6c9a1589ca1d6ea41aab331fa929",
+      "sizeBytes": 684886
     },
     {
       "path": "resources/resfile/locales/ms_FEMININE.pak",
@@ -792,8 +792,8 @@
     },
     {
       "path": "resources/resfile/locales/nb.pak",
-      "sha256": "261e0ae9876081e4912df45d774c676f1c9f8163364214455d355a49cbdd36d9",
-      "sizeBytes": 650655
+      "sha256": "07e9cb6e734815dc4dc86dac41605bbbf68c2dcedebcdb60956cd5599a9062be",
+      "sizeBytes": 650782
     },
     {
       "path": "resources/resfile/locales/nb_FEMININE.pak",
@@ -812,8 +812,8 @@
     },
     {
       "path": "resources/resfile/locales/nl.pak",
-      "sha256": "0be326320562634f4c6330c29f9a5479b90edd3c4a3f03d96cc51f28973210c6",
-      "sizeBytes": 679402
+      "sha256": "4b0a9eaa6d9cb462c75b6ad7ccc49115c2363056229dac8ae54ee43770ff5ee4",
+      "sizeBytes": 679517
     },
     {
       "path": "resources/resfile/locales/nl_FEMININE.pak",
@@ -832,8 +832,8 @@
     },
     {
       "path": "resources/resfile/locales/pl.pak",
-      "sha256": "65c9688230cb8833639cfd0f92c297c5cbb97c5ad6819265d25ecd5eeedead34",
-      "sizeBytes": 764795
+      "sha256": "4420f63eecabae22145c1e3eac9cd3469d3fcddc772eded434fd5cecfb84bf51",
+      "sizeBytes": 764914
     },
     {
       "path": "resources/resfile/locales/pl_FEMININE.pak",
@@ -852,8 +852,8 @@
     },
     {
       "path": "resources/resfile/locales/pt-BR.pak",
-      "sha256": "fa2b35feacbb4c1a753473831ba56ad0f763e859b13482971c3f28cc69a3b6ba",
-      "sizeBytes": 713729
+      "sha256": "bd5ba61ecc9fd941126e669bcd54724691607f419d08e6b2905d99dd896e51ca",
+      "sizeBytes": 713851
     },
     {
       "path": "resources/resfile/locales/pt-BR_FEMININE.pak",
@@ -872,8 +872,8 @@
     },
     {
       "path": "resources/resfile/locales/pt-PT.pak",
-      "sha256": "95acd60b1481025a6fc3a68f0b855ea0d565c2205f002ead8d0bd38238d90e6e",
-      "sizeBytes": 715773
+      "sha256": "3d9110c155a8f1fb77ae2b8b2ff5d5d37251abb5d5e82887bce845aaf681bdff",
+      "sizeBytes": 715895
     },
     {
       "path": "resources/resfile/locales/pt-PT_FEMININE.pak",
@@ -892,8 +892,8 @@
     },
     {
       "path": "resources/resfile/locales/ro.pak",
-      "sha256": "41eb5d65c9797ef04dfea9b56ee4ed79bca6278ac94ad9a83bc7375aad93e077",
-      "sizeBytes": 741714
+      "sha256": "04c530835b6fb3938c2bcf0ba0f2b7070c045b651d23303419427a4c0fbb39c1",
+      "sizeBytes": 741835
     },
     {
       "path": "resources/resfile/locales/ro_FEMININE.pak",
@@ -912,8 +912,8 @@
     },
     {
       "path": "resources/resfile/locales/ru.pak",
-      "sha256": "6274e62d749fac4db5c82b8bad8ff4442fb98e339d1cce817a8a26db6b3de3d0",
-      "sizeBytes": 1230154
+      "sha256": "190659b4a7fe1c7e70a538e0af09b2b037d488b568c964249b63dea8f317d429",
+      "sizeBytes": 1230288
     },
     {
       "path": "resources/resfile/locales/ru_FEMININE.pak",
@@ -932,8 +932,8 @@
     },
     {
       "path": "resources/resfile/locales/sk.pak",
-      "sha256": "a60225adde8074782803f9da52fa233b28e2da69e6a9f50c4d327b377ab6e319",
-      "sizeBytes": 775261
+      "sha256": "23beeace0268f3542c23775adcb1b04520c33abfecb26d7dc1d9ac4ab39dd8b0",
+      "sizeBytes": 775389
     },
     {
       "path": "resources/resfile/locales/sk_FEMININE.pak",
@@ -952,8 +952,8 @@
     },
     {
       "path": "resources/resfile/locales/sl.pak",
-      "sha256": "f79c1baebaba0813d8cd65612ed02fed457f54d0f9d933a6a811c8551a5b849b",
-      "sizeBytes": 740617
+      "sha256": "3adf065016ca937bd6a85f0dd10e6d71e2536430693e6abb7cbe902d20defef2",
+      "sizeBytes": 740737
     },
     {
       "path": "resources/resfile/locales/sl_FEMININE.pak",
@@ -972,8 +972,8 @@
     },
     {
       "path": "resources/resfile/locales/sr.pak",
-      "sha256": "01c1bfac187424fd3c5d45df6b196d119ad38ca7f7f6d63c44d58204e6c1bce6",
-      "sizeBytes": 1136865
+      "sha256": "4c868de54d259125372ca60886bf0629e7b714bf27be086f1d7f0553e99bf156",
+      "sizeBytes": 1137002
     },
     {
       "path": "resources/resfile/locales/sr_FEMININE.pak",
@@ -992,8 +992,8 @@
     },
     {
       "path": "resources/resfile/locales/sv.pak",
-      "sha256": "68ef55907a4d3a4f41d0ccb5d1784f90464215aaf72c631b4f2fc733ea5b5691",
-      "sizeBytes": 661902
+      "sha256": "2f4bb75116b7ed97014cc7c7297796492be59e50a6527e85f7b07103aefe788c",
+      "sizeBytes": 662023
     },
     {
       "path": "resources/resfile/locales/sv_FEMININE.pak",
@@ -1012,8 +1012,8 @@
     },
     {
       "path": "resources/resfile/locales/sw.pak",
-      "sha256": "c86f24043ccd39d3ce312c6fc4144226c1413e47f5449e776779c23401f52242",
-      "sizeBytes": 699096
+      "sha256": "467fdb0eb29e3bc49cd8db876e8dc5a0090a297b210a7b7191efa975674a618e",
+      "sizeBytes": 699213
     },
     {
       "path": "resources/resfile/locales/sw_FEMININE.pak",
@@ -1032,8 +1032,8 @@
     },
     {
       "path": "resources/resfile/locales/ta.pak",
-      "sha256": "e49d9d851c4c0bcb24b34a3c6e7a69ffbb13be401443e0b680f02cc1a691269a",
-      "sizeBytes": 1781480
+      "sha256": "f3894d6d649a0f6b64ffd3511d61c8ae04596c800e84b629b72d2daf8b9fc6db",
+      "sizeBytes": 1781632
     },
     {
       "path": "resources/resfile/locales/ta_FEMININE.pak",
@@ -1052,8 +1052,8 @@
     },
     {
       "path": "resources/resfile/locales/te.pak",
-      "sha256": "3d7b80f8d0962423bd4a0e968f583171838862ebf382cf674379bc3371875522",
-      "sizeBytes": 1651198
+      "sha256": "f571762cf2123cc29f4056c91abdead6b8c732ab4e8dbb8168241003ac28a65e",
+      "sizeBytes": 1651363
     },
     {
       "path": "resources/resfile/locales/te_FEMININE.pak",
@@ -1072,8 +1072,8 @@
     },
     {
       "path": "resources/resfile/locales/th.pak",
-      "sha256": "952476f2bc95d15c98f8b2c81c4b81fcd6eee891ced5a400757d8c43af811dcd",
-      "sizeBytes": 1384390
+      "sha256": "47ff1d19aaf042180d540565ec22133786d0ffa908559e7d70115ebf5dbc3b97",
+      "sizeBytes": 1384535
     },
     {
       "path": "resources/resfile/locales/th_FEMININE.pak",
@@ -1092,8 +1092,8 @@
     },
     {
       "path": "resources/resfile/locales/tr.pak",
-      "sha256": "1f5fcb9cd9896aa20bc141b244318254f2e5c341d54691762e697fd2ef98ab72",
-      "sizeBytes": 713758
+      "sha256": "bea6c4fd821e14f81921ae6cc4f3a4b948421db336cbb64f5315ba5e0650b2de",
+      "sizeBytes": 713870
     },
     {
       "path": "resources/resfile/locales/tr_FEMININE.pak",
@@ -1112,8 +1112,8 @@
     },
     {
       "path": "resources/resfile/locales/uk.pak",
-      "sha256": "d4eb7ccb97fe308cd5dc3ec1d072be95056649baf07d01f3a8d715e17768690c",
-      "sizeBytes": 1239154
+      "sha256": "7215be414b88be2a555e22c918557ec29b60336800358550ca185a277f79c172",
+      "sizeBytes": 1239286
     },
     {
       "path": "resources/resfile/locales/uk_FEMININE.pak",
@@ -1132,8 +1132,8 @@
     },
     {
       "path": "resources/resfile/locales/ur.pak",
-      "sha256": "106345dbc48dac90daf7f6eb33ae659f0c86228d9a1db56b87185602e96c5204",
-      "sizeBytes": 1063812
+      "sha256": "80d88c4de75638d9e4a56788e9bee2f5307ebd06212ff8b97f98ae8fb33cdf47",
+      "sizeBytes": 1063938
     },
     {
       "path": "resources/resfile/locales/ur_FEMININE.pak",
@@ -1152,8 +1152,8 @@
     },
     {
       "path": "resources/resfile/locales/vi.pak",
-      "sha256": "bec9220753535a888503995a7744189840d9acf6d87d4e204eb1b7a3719ef059",
-      "sizeBytes": 847018
+      "sha256": "d208baab4e7f074530dedc1f7f1c86ac695be2a6443bedefe459820a24033a55",
+      "sizeBytes": 847142
     },
     {
       "path": "resources/resfile/locales/vi_FEMININE.pak",
@@ -1172,8 +1172,8 @@
     },
     {
       "path": "resources/resfile/locales/zh-CN.pak",
-      "sha256": "b68993b0fe6fc357508fba2000c173297b7f9f53a74fd196627f06a63ef2c96a",
-      "sizeBytes": 607477
+      "sha256": "1072abc729b2f9f3a21a906b41758f456d38ea6474c0f790f918d979d5dc045e",
+      "sizeBytes": 607579
     },
     {
       "path": "resources/resfile/locales/zh-CN_FEMININE.pak",
@@ -1192,8 +1192,8 @@
     },
     {
       "path": "resources/resfile/locales/zh-TW.pak",
-      "sha256": "a49a3d078753aeb71699e2a3898105ded5e8ceae456a0d2091d4aae044a18d81",
-      "sizeBytes": 601171
+      "sha256": "c32d5404d077629e63793b19e8c55ad9238a00ec6d62253bfa6cd9a20b51d37a",
+      "sizeBytes": 601273
     },
     {
       "path": "resources/resfile/locales/zh-TW_FEMININE.pak",

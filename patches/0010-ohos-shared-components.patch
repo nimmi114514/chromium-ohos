@@ -93,10 +93,81 @@ index 809e951eb5..1b4b3a932d 100644
      return;
    }
 diff --git a/components/autofill/content/renderer/password_autofill_agent.cc b/components/autofill/content/renderer/password_autofill_agent.cc
-index d33d43378a..6723c26ef8 100644
+index d33d43378a..2ecb7d4a3d 100644
 --- a/components/autofill/content/renderer/password_autofill_agent.cc
 +++ b/components/autofill/content/renderer/password_autofill_agent.cc
-@@ -1657,6 +1657,20 @@ void PasswordAutofillAgent::ApplyFillDataOnParsingCompletion(
+@@ -152,6 +152,31 @@ bool DoUsernamesMatch(const std::u16string& potential_suggestion,
+                                                          potential_suggestion);
+ }
+
++#if BUILDFLAG(IS_OHOS)
++// An identifier-first form may already contain the next step's password
++// input. Recheck the original pair and DOM focus after the picker or device
++// authentication returns. A stale field ID must not redirect the fill.
++bool CanFillIdentifier(const WebInputElement& username,
++                       const WebInputElement& password,
++                       const WebFormControlElement& queried,
++                       content::RenderFrame* frame) {
++  if (!frame || !username || (queried && queried != username) ||
++      password.FormControlTypeForAutofill() != kInputPassword ||
++      username.GetDocument().GetFrame() != frame->GetWebFrame() ||
++      username.GetDocument() != password.GetDocument() ||
++      username.GetOwningFormForAutofill() !=
++          password.GetOwningFormForAutofill() ||
++      username.GetDocument().FocusedElement() != username ||
++      !username.IsFocusable() || !IsElementEditable(username)) {
++    return false;
++  }
++  const auto type = username.FormControlTypeForAutofill();
++  return type == blink::mojom::FormControlType::kInputEmail ||
++         type == blink::mojom::FormControlType::kInputText ||
++         type == blink::mojom::FormControlType::kInputTelephone;
++}
++#endif
++
+ // Returns whether the `username_element` is allowed to be autofilled.
+ //
+ // Note that if the user interacts with the `password_field` and the
+@@ -921,6 +946,21 @@ bool PasswordAutofillAgent::FillUsernameAndPasswordElements(
+   // filling condition could be made similar to the password one and selection
+   // range setting could be skipped.
+   WebFormControlElement focused_element = last_queried_element();
++#if BUILDFLAG(IS_OHOS)
++  if (password_element && !password_element.IsFocusable() &&
++      (suggestion_source ==
++           AutofillSuggestionTriggerSource::kManualFallbackPasswords ||
++       suggestion_source ==
++           AutofillSuggestionTriggerSource::kFormControlElementClicked)) {
++    if (!username.empty() &&
++        CanFillIdentifier(username_element, password_element, focused_element,
++                          unsafe_render_frame())) {
++      DoFillField(username_element, username, GetFieldFlags(suggestion_source));
++    }
++    // No password was filled. Do not arm automatic submission.
++    return false;
++  }
++#endif
+   if (!focused_element) {
+     return false;
+   }
+@@ -1147,6 +1187,16 @@ void PasswordAutofillAgent::PreviewUsernameAndPasswordElements(
+   if (!focused_element) {
+     return;
+   }
++#if BUILDFLAG(IS_OHOS)
++  if (password_element && !password_element.IsFocusable()) {
++    if (!username.empty() &&
++        CanFillIdentifier(username_element, password_element, focused_element,
++                          unsafe_render_frame())) {
++      DoPreviewField(username_element, username, /*is_password=*/false);
++    }
++    return;
++  }
++#endif
+   if (IsUsernameAmendable(username_element,
+                           password_element == focused_element)) {
+     DoPreviewField(username_element, username, /*is_password=*/false);
+@@ -1657,6 +1707,20 @@ void PasswordAutofillAgent::ApplyFillDataOnParsingCompletion(
      return;
    }
  
@@ -119595,6 +119666,164 @@ index cbb0842dee..31dde4e9e8 100644
  
   private:
    blink::WebTouchEvent event_;
+diff --git a/content/browser/renderer_host/input/touch_selection_controller_client_aura.cc b/content/browser/renderer_host/input/touch_selection_controller_client_aura.cc
+index 70c8e825b3..e010f22aa3 100644
+--- a/content/browser/renderer_host/input/touch_selection_controller_client_aura.cc
++++ b/content/browser/renderer_host/input/touch_selection_controller_client_aura.cc
+@@ -4,6 +4,7 @@
+
+ #include "content/browser/renderer_host/input/touch_selection_controller_client_aura.h"
+
++#include <algorithm>
+ #include <set>
+
+ #include "base/functional/bind.h"
+@@ -38,6 +39,11 @@ namespace {
+ // Delay before showing the quick menu, in milliseconds.
+ constexpr int kQuickMenuDelayInMs = 100;
+
++#if BUILDFLAG(IS_OHOS)
++// Follow the symmetric non-iOS LayoutBox autoscroll belt, in view DIPs.
++constexpr int kSelectionEdgeBelt = 20;
++#endif
++
+ }  // namespace
+
+ // An aura::Env event observer that hides touch selection ui on mouse and
+@@ -120,6 +126,9 @@ TouchSelectionControllerClientAura::~TouchSelectionControllerClientAura() {
+ }
+
+ void TouchSelectionControllerClientAura::Detach() {
++#if BUILDFLAG(IS_OHOS)
++  edge_timer_.Stop();
++#endif
+   rwhva_ = nullptr;
+   internal_client_.Detach();
+   env_event_observer_.reset();
+@@ -251,6 +260,11 @@ void TouchSelectionControllerClientAura::UpdateClientSelectionBounds(
+     return;
+   }
+
++#if BUILDFLAG(IS_OHOS)
++  if (active_client_ != client) {
++    edge_timer_.Stop();
++  }
++#endif
+   active_client_ = client;
+   active_menu_client_ = menu_client;
+   manager_selection_start_ = start;
+@@ -265,6 +279,9 @@ void TouchSelectionControllerClientAura::InvalidateClient(
+     ui::TouchSelectionControllerClient* client) {
+   CHECK(client != &internal_client_, base::NotFatalUntil::M152);
+   if (client == active_client_) {
++#if BUILDFLAG(IS_OHOS)
++    edge_timer_.Stop();
++#endif
+     if (GetTouchSelectionController()) {
+       GetTouchSelectionController()->HideAndDisallowShowingAutomatically();
+     }
+@@ -455,9 +472,56 @@ void TouchSelectionControllerClientAura::InternalClient::MoveCaret(
+
+ void TouchSelectionControllerClientAura::MoveRangeSelectionExtent(
+     const gfx::PointF& extent) {
++#if BUILDFLAG(IS_OHOS)
++  // Keep Android's range anchor and directional word selection. The
++  // fingertip, not the handle centre, determines entry into the edge belt.
++  edge_extent_ = extent;
++  if (rwhva_ && handle_drag_in_progress_) {
++    const auto& touch = rwhva_->event_handler()->pointer_state();
++    const int height = rwhva_->GetVisibleViewportSize().height();
++    if (touch.GetPointerCount() == 1 && height > 2 * kSelectionEdgeBelt &&
++        (touch.GetY(0) < kSelectionEdgeBelt ||
++         touch.GetY(0) > height - kSelectionEdgeBelt)) {
++      if (!edge_timer_.IsRunning()) {
++        edge_timer_.Start(
++            FROM_HERE, base::Milliseconds(32), this,
++            &TouchSelectionControllerClientAura::ExtendAtViewportEdge);
++      }
++      return;
++    }
++  }
++  edge_timer_.Stop();
++#endif
+   active_client_->MoveRangeSelectionExtent(extent);
+ }
+
++#if BUILDFLAG(IS_OHOS)
++void TouchSelectionControllerClientAura::ExtendAtViewportEdge() {
++  if (!rwhva_ || !handle_drag_in_progress_ || !rwhva_->IsShowing() ||
++      !rwhva_->HasFocus()) {
++    edge_timer_.Stop();
++    return;
++  }
++  const auto& touch = rwhva_->event_handler()->pointer_state();
++  const int height = rwhva_->GetVisibleViewportSize().height();
++  if (touch.GetPointerCount() != 1 || height <= 2 * kSelectionEdgeBelt) {
++    edge_timer_.Stop();
++    return;
++  }
++  const float y = touch.GetY(0);
++  const float depth = kSelectionEdgeBelt - std::min(y, height - y);
++  if (depth <= 0) {
++    edge_timer_.Stop();
++    return;
++  }
++  // Continue hitting the next part of the document even with a stationary
++  // finger. Bound the step so that the range cannot jump a screenful.
++  const float step = std::clamp(depth * 0.6f, 1.f, 12.f);
++  active_client_->MoveRangeSelectionExtent(
++      gfx::PointF(edge_extent_.x(), y < kSelectionEdgeBelt ? -step : height + step));
++}
++#endif
++
+ void TouchSelectionControllerClientAura::InternalClient::
+     MoveRangeSelectionExtent(const gfx::PointF& extent) {
+   if (!rwhva_) {
+@@ -505,6 +569,9 @@ void TouchSelectionControllerClientAura::OnSelectionEvent(
+       break;
+     case ui::SELECTION_HANDLES_CLEARED:
+     case ui::INSERTION_HANDLE_CLEARED:
++#if BUILDFLAG(IS_OHOS)
++      edge_timer_.Stop();
++#endif
+       env_event_observer_.reset();
+       quick_menu_requested_ = false;
+       UpdateQuickMenu();
+@@ -516,6 +583,9 @@ void TouchSelectionControllerClientAura::OnSelectionEvent(
+       break;
+     case ui::SELECTION_HANDLE_DRAG_STOPPED:
+     case ui::INSERTION_HANDLE_DRAG_STOPPED:
++#if BUILDFLAG(IS_OHOS)
++      edge_timer_.Stop();
++#endif
+       handle_drag_in_progress_ = false;
+       UpdateQuickMenu();
+       HideMagnifier();
+diff --git a/content/browser/renderer_host/input/touch_selection_controller_client_aura.h b/content/browser/renderer_host/input/touch_selection_controller_client_aura.h
+index 36820fc7f9..08eeacfd60 100644
+--- a/content/browser/renderer_host/input/touch_selection_controller_client_aura.h
++++ b/content/browser/renderer_host/input/touch_selection_controller_client_aura.h
+@@ -11,6 +11,7 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/observer_list.h"
+ #include "base/timer/timer.h"
++#include "build/build_config.h"
+ #include "content/common/content_export.h"
+ #include "content/public/browser/touch_selection_controller_client_manager.h"
+ #include "ui/touch_selection/touch_selection_controller.h"
+@@ -161,6 +162,12 @@ class CONTENT_EXPORT TouchSelectionControllerClientAura
+   bool scroll_in_progress_;
+   bool handle_drag_in_progress_;
+
++#if BUILDFLAG(IS_OHOS)
++  void ExtendAtViewportEdge();
++  base::RepeatingTimer edge_timer_;
++  gfx::PointF edge_extent_;
++#endif
++
+   bool show_quick_menu_immediately_for_test_;
+
+   // An event observer that deactivates touch selection on certain input events.
 diff --git a/content/browser/renderer_host/media/media_devices_dispatcher_host.cc b/content/browser/renderer_host/media/media_devices_dispatcher_host.cc
 index 2a6842ec24..da705686d6 100644
 --- a/content/browser/renderer_host/media/media_devices_dispatcher_host.cc
@@ -119842,10 +120071,35 @@ index e20db48c2f..2f55bc3800 100644
    // RenderFrameHost objects using this Navigator.
    NavigationControllerImpl controller_;
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 766cd4bdab..8ac97dc2c6 100644
+index 766cd4bdab..94beaaf715 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3888,6 +3888,16 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -2306,6 +2306,11 @@ void RenderProcessHostImpl::InitializeChannelProxy() {
+   if (!run_renderer_in_process()) {
+     memory_pressure_listener_registration_.emplace(
+         base::MemoryPressureListenerTag::kRenderProcessHostImpl, this);
++#if BUILDFLAG(IS_OHOS)
++    // Registration seeds the level without a callback. Send it once per
++    // new renderer pipe, including when this host is reused after a crash.
++    OnMemoryPressure(memory_pressure_level());
++#endif
+   }
+ }
+
+@@ -2978,7 +2983,11 @@ void RenderProcessHostImpl::OnMemoryPressure(
+   // TODO(pmonette): Enable for all platforms.
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CASTOS)
+   child_process_->OnMemoryPressure(memory_pressure_level);
+-#endif  // BUILDFLAG(IS_ANDROID)
++#elif BUILDFLAG(IS_OHOS)
++  if (child_process_.is_bound()) {
++    child_process_->OnMemoryPressure(memory_pressure_level);
++  }
++#endif
+ }
+
+ void RenderProcessHostImpl::CreateRendererHost(
+@@ -3888,6 +3897,16 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
          switches::kDisableVideoCaptureUseGpuMemoryBuffer);
    }
  #endif  // BUILDFLAG(IS_LINUX)
@@ -119862,7 +120116,7 @@ index 766cd4bdab..8ac97dc2c6 100644
  }
  
  void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
-@@ -3896,6 +3906,13 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+@@ -3896,6 +3915,13 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
    // Propagate the following switches to the renderer command line (along
    // with any associated values) if present in the browser command line.
    static const char* const kSwitchNames[] = {
@@ -119957,7 +120211,7 @@ index 7c7e8a4a82..609e03bfbf 100644
    virtual ~RenderViewHostDelegateView() {}
  };
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 98303c3ef0..042e27ec19 100644
+index 98303c3ef0..809f9e73b4 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
 @@ -115,6 +115,11 @@
@@ -120038,7 +120292,23 @@ index 98303c3ef0..042e27ec19 100644
    } else {
      UpdateInsetsWithVirtualKeyboardEnabled();
    }
-@@ -3996,4 +4026,29 @@ void RenderWidgetHostViewAura::ForwardArabicIndicCharEventWithLatencyInfo(
+@@ -3601,8 +3631,15 @@ void RenderWidgetHostViewAura::CreateSelectionController() {
+       ui::GestureConfiguration::GetInstance()->long_press_time_in_ms());
+   tsc_config.tap_slop = ui::GestureConfiguration::GetInstance()
+                             ->max_touch_move_in_pixels_for_click();
++#if BUILDFLAG(IS_OHOS)
++  // Android enables LongPressDragSelector from M and hides the handle
++  // under the dragging finger from P. Let the existing controller own MOVE.
++  tsc_config.enable_longpress_drag_selection = true;
++  tsc_config.hide_active_handle = true;
++#else
+   tsc_config.enable_longpress_drag_selection =
+       features::IsTouchTextEditingRedesignEnabled();
++#endif
+   selection_controller_ = std::make_unique<ui::TouchSelectionController>(
+       selection_controller_client_.get(), tsc_config);
+ }
+@@ -3996,4 +4033,29 @@ void RenderWidgetHostViewAura::ForwardArabicIndicCharEventWithLatencyInfo(
  }
  #endif  // BUILDFLAG(IS_WIN)
  
@@ -120095,6 +120365,61 @@ index 43e396e1f1..c3ed4a372e 100644
  #if BUILDFLAG(IS_WIN)
    // Ensure that we're observing the device posture platform provider to
    // get the display feature changes.
+diff --git a/content/browser/renderer_host/render_widget_host_view_event_handler.cc b/content/browser/renderer_host/render_widget_host_view_event_handler.cc
+index 225224a587..1ce58e28e8 100644
+--- a/content/browser/renderer_host/render_widget_host_view_event_handler.cc
++++ b/content/browser/renderer_host/render_widget_host_view_event_handler.cc
+@@ -512,6 +512,9 @@ void RenderWidgetHostViewEventHandler::OnTouchEvent(ui::TouchEvent* event) {
+   blink::WebTouchEvent touch_event;
+   bool handled =
+       delegate_->selection_controller()->WillHandleTouchEvent(pointer_state_);
++#if BUILDFLAG(IS_OHOS)
++  selection_owns_touch_ = handled || (!had_no_pointer && selection_owns_touch_);
++#endif
+   if (handled) {
+     event->SetHandled();
+   } else {
+@@ -563,6 +566,25 @@ void RenderWidgetHostViewEventHandler::OnGestureEvent(ui::GestureEvent* event) {
+     return;
+   }
+
++#if BUILDFLAG(IS_OHOS)
++  // Aura may synthesize a scroll begin from the original unconsumed
++  // DOWN even after LongPressDragSelector has consumed the move.
++  if (event->details().device_type() ==
++      ui::GestureDeviceType::DEVICE_TOUCHSCREEN) {
++    const auto type = event->type();
++    if (selection_owns_touch_ &&
++        (type == ui::EventType::kGestureScrollBegin ||
++         type == ui::EventType::kGestureScrollUpdate ||
++         type == ui::EventType::kGestureScrollEnd ||
++         type == ui::EventType::kScrollFlingStart)) {
++      event->SetHandled();
++      return;
++    }
++    if (type == ui::EventType::kGestureScrollBegin) {
++      delegate_->selection_controller()->OnScrollBeginEvent();
++    }
++  }
++#endif
+   HandleGestureForTouchSelection(event);
+   if (event->handled())
+     return;
+diff --git a/content/browser/renderer_host/render_widget_host_view_event_handler.h b/content/browser/renderer_host/render_widget_host_view_event_handler.h
+index bbdd09d890..d6eec9e205 100644
+--- a/content/browser/renderer_host/render_widget_host_view_event_handler.h
++++ b/content/browser/renderer_host/render_widget_host_view_event_handler.h
+@@ -307,6 +307,10 @@ class CONTENT_EXPORT RenderWidgetHostViewEventHandler
+   // Stores the current state of the active pointers targeting this
+   // object.
+   ui::MotionEventAura pointer_state_;
++#if BUILDFLAG(IS_OHOS)
++  // Keep ownership through a trailing fling until the next touch sequence.
++  bool selection_owns_touch_ = false;
++#endif
+
+   // The following are not owned. They should outlive |this|
+   raw_ptr<RenderWidgetHostImpl> host_;
 diff --git a/content/browser/renderer_host/text_input_manager.cc b/content/browser/renderer_host/text_input_manager.cc
 index fd9b763f71..495b016063 100644
 --- a/content/browser/renderer_host/text_input_manager.cc

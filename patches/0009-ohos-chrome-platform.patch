@@ -171,7 +171,7 @@ index 9c7e462229..816ffe7578 100644
            Show search with Chromium in system tray and turn on keyboard shortcut
          </message>
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
-index 5d2b5e9ed6..8bac1474f3 100644
+index 5d2b5e9ed6..eda68f2578 100644
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
 @@ -1542,7 +1542,7 @@ are declared in tools/grit/grit_args.gni.
@@ -297,6 +297,32 @@ index 5d2b5e9ed6..8bac1474f3 100644
        <message name="IDS_UPDATER_ACTIVATION_FAILED" desc="Summary of a failed attempt by the Chrome Updater to become authoritative in managing updates on the machine.">
          Activation failed
        </message>
+@@ -20785,6 +20785,25 @@ Please help our engineers fix this problem. Tell us what happened right before y
+     <message name="IDS_OSCRYPTASYNC_AVAILABILITY_INFOBAR_BUTTON" desc="The text of the button to proceed with relaunching the entire browser to resolve keychain permission issues.">
+       Relaunch
+     </message>
++
++    <!-- Append OHOS messages to preserve upstream resource IDs. -->
++    <if expr="is_ohos">
++      <message name="IDS_SETTINGS_ABOUT_OHOS_PROJECT" desc="Link to the project repository on GitHub">
++        Project repository
++      </message>
++      <message name="IDS_SETTINGS_ABOUT_OHOS_ISSUES" desc="Link to the issue tracker on GitHub">
++        Issue tracker
++      </message>
++      <message name="IDS_SETTINGS_ABOUT_OHOS_VIEW_RELEASE" desc="Button opening the latest release page">
++        View release
++      </message>
++      <message name="IDS_SETTINGS_ABOUT_OHOS_UPDATE_AVAILABLE" desc="Status when a newer release is available">
++        Update available
++      </message>
++      <message name="IDS_SETTINGS_ABOUT_OHOS_UPDATE_FAILED" desc="Status when checking for a new release fails">
++        Check for updates failed
++      </message>
++    </if>
+   </messages>
+ </release>
+ </grit>
 diff --git a/chrome/app/glic_strings.grdp b/chrome/app/glic_strings.grdp
 index 8a2eb998be..cecadb1e61 100644
 --- a/chrome/app/glic_strings.grdp
@@ -560,34 +586,10 @@ index 608870472d..7bf257e69c 100644
  <translation id="5178667623289523808">尋找上一個項目</translation>
  <translation id="5179428098696668914">關閉 AI 播放功能</translation>
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
-index 6f068f9b51..b122d0dfea 100644
+index 6f068f9b51..0a27018f09 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
-@@ -50,6 +50,23 @@
-     </if>
-
-     <!-- About Page -->
-+    <if expr="is_ohos">
-+      <message name="IDS_SETTINGS_ABOUT_OHOS_PROJECT" desc="Link to the project repository on GitHub">
-+        Project repository
-+      </message>
-+      <message name="IDS_SETTINGS_ABOUT_OHOS_ISSUES" desc="Link to the issue tracker on GitHub">
-+        Issue tracker
-+      </message>
-+      <message name="IDS_SETTINGS_ABOUT_OHOS_VIEW_RELEASE" desc="Button opening the latest release page">
-+        View release
-+      </message>
-+      <message name="IDS_SETTINGS_ABOUT_OHOS_UPDATE_AVAILABLE" desc="Status when a newer release is available">
-+        Update available
-+      </message>
-+      <message name="IDS_SETTINGS_ABOUT_OHOS_UPDATE_FAILED" desc="Status when checking for a new release fails">
-+        Check for updates failed
-+      </message>
-+    </if>
-     <message name="IDS_SETTINGS_ABOUT_PAGE_BROWSER_VERSION" desc="The text label describing the version of the browser, example: Version 57.0.2937.0-r123456 (Developer Build) unknown (64-bit). The suffix of the version (eg. '-r123456') exists only in limited cases.)">
-       Version <ph name="PRODUCT_VERSION">$1<ex>15.0.865.0</ex></ph><ph name="PRODUCT_VERSION_SUFFIX">$2<ex>-r123456</ex></ph>  (<ph name="PRODUCT_CHANNEL">$3<ex>Developer Build</ex></ph>) <ph name="PRODUCT_MODIFIER">$4</ph> <ph name="PRODUCT_VERSION_BITS">$5</ph>
-     </message>
-@@ -185,12 +202,12 @@
+@@ -185,12 +185,12 @@
          Show a quick highlight on the focused object
        </message>
      </if>
@@ -602,7 +604,7 @@ index 6f068f9b51..b122d0dfea 100644
        <message name="IDS_SETTINGS_OVERSCROLL_HISTORY_NAVIGATION_SUBTITLE" desc="Subtitle for the overscroll history navigation setting, which allows you to navigate back and forward by swiping left or right with a touch device.">
          Navigate back and forward with a swipe gesture
        </message>
-@@ -232,7 +249,7 @@
+@@ -232,7 +232,7 @@
          Theme
        </message>
      </if>
@@ -611,7 +613,7 @@ index 6f068f9b51..b122d0dfea 100644
        <message name="IDS_SETTINGS_GTK_THEME" desc="Text of the label describing the system (GTK) browser theme on Linux">
          GTK
        </message>
-@@ -1890,6 +1907,14 @@
+@@ -1890,6 +1890,14 @@
      </message>
  
      <!-- Secure Connections -->
