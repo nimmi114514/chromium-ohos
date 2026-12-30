@@ -120,6 +120,8 @@ struct PhonePageColors {
   bool ready = false;
   bool painted = false;
   WebContents* web_contents() { return contents; }
+  int controls_locked = 0;
+  void LockControls() { ++controls_locked; }
   void EndPull(bool) {}
   void PrimaryMainFrameRenderProcessGone(base::TerminationStatus);
   bool navigation_deferred_ = false;
@@ -140,6 +142,7 @@ int main() {
   PhonePageColors tab{&current}, hidden{&other};
   // A restored placeholder has no live frame yet. A normal exit isn't a crash.
   tab.PrimaryMainFrameRenderProcessGone(0);
+  assert(tab.controls_locked == 1);
   assert(tab.state.key == "restore" && tab.state.flags["paintPending"]);
   assert(!tab.state.flags["previewReady"] && !player.releases);
   // An inactive tab in the same profile must not release the active player.
@@ -157,6 +160,7 @@ int main() {
   assert(tab.navigation_deferred_ && tab.publications == 1);
   current.failed = true;
   tab.PrimaryMainFrameRenderProcessGone(1);
+  assert(tab.controls_locked == 2);
   assert(tab.navigation_deferred_ && tab.publications == 2);
   assert(tab.state.key.empty() && !tab.state.flags["paintPending"]);
   assert(!tab.state.flags["startupContentReady"] && player.releases == 1);

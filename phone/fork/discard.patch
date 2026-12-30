@@ -21,7 +21,7 @@
  #if !BUILDFLAG(IS_ANDROID)
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -20,6 +20,7 @@
+@@ -21,6 +21,7 @@
  #include <set>
  #include "device/fido/cable/phone_cable.h"
  #include "chrome/browser/ui/ohos/execute_command_singleton.h"
@@ -29,7 +29,7 @@
 
  #include "base/auto_reset.h"
  #include "base/command_line.h"
-@@ -6838,6 +6839,13 @@
+@@ -7308,6 +7309,13 @@
    PhonePageColors::FinishPreview(std::move(page));
  }
 

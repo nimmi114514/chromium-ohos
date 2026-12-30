@@ -639,7 +639,7 @@
  #include "chrome/browser/ui/ohos/phone_vault.h"
  #include "base/json/json_writer.h"
  #include "base/json/json_reader.h"
-@@ -7447,6 +7449,14 @@
+@@ -7728,6 +7730,14 @@
                paint->Shown(item->GetTabStripModel()->GetActiveWebContents(), param.url);
              return false;
            }

@@ -168,7 +168,7 @@
  }
 --- a/chrome/browser/ui/ohos/execute_command_singleton.cc
 +++ b/chrome/browser/ui/ohos/execute_command_singleton.cc
-@@ -1579,12 +1579,17 @@
+@@ -1602,12 +1602,17 @@
        contents->GetUserAgentOverride().ua_metadata_override.has_value() &&
        !contents->GetUserAgentOverride().ua_metadata_override->mobile);
    SetPhoneFullscreenState(contents, contents->IsFullscreen(), state);
@@ -188,7 +188,7 @@
              !committed.has_username() && !committed.has_password() &&
              !contents->GetBrowserContext()->IsOffTheRecord() &&
              !contents->GetController().IsInitialNavigation() &&
-@@ -1602,17 +1607,19 @@
+@@ -1625,17 +1630,19 @@
         !contents->GetController().GetLastCommittedEntry()->IsInitialEntry());
    bool ready = page.GetUserData(&kPhoneRestoreMeaningfulPaint) ||
                 contents->GetPrimaryMainFrame()->IsErrorDocument();
@@ -213,16 +213,18 @@
    state.Set("loading", contents->IsLoading());
    state.Set("loadProgress", contents->ShouldShowLoadingUI() ? contents->GetLoadProgress() : -1.0);
  }
-@@ -1684,6 +1691,8 @@
-       PublishNavigation();
-     }
+@@ -1757,9 +1764,7 @@
+       renderer_unresponsive_ = false;
    }
-+
-+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override;
 
-   void PrimaryPageChanged(content::Page&) override {
+-  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
+-    LockControls();
+-  }
++  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override;
+   void BeginPull(bool at_top) override {
      EndPull(false);
-@@ -1781,10 +1790,18 @@
+     tracking_ = at_top && !web_contents()->IsFullscreen() &&
+@@ -1943,10 +1948,18 @@
    }
 
    void PublishNavigation() {
@@ -243,7 +245,7 @@
      state.Set("navigationTab", tab_id_);
      SetPhoneNavigationState(web_contents(), state);
      if (auto json = base::WriteJson(state))
-@@ -3333,6 +3350,15 @@
+@@ -3504,6 +3517,15 @@
             !PhoneRestorePreviewKey(contents, false).empty();
    }
 
@@ -259,7 +261,7 @@
    void Shown(content::WebContents* page, const std::string& key) {
      if (sent_ && key_ == key && page_.get() == page && Current())
        shown_ = true;
-@@ -3404,7 +3430,8 @@
+@@ -3575,7 +3597,8 @@
      const auto& url = page->GetLastCommittedURL();
      auto* entry = page->GetController().GetLastCommittedEntry();
      const auto key = PhonePreviewKey(tab);
@@ -269,7 +271,7 @@
          url.has_password() || url != page->GetVisibleURL() || !entry ||
          entry->GetHasPostData() || entry->GetHttpStatusCode() != 200 ||
          page->IsLoading() || page->GetPrimaryMainFrame()->IsErrorDocument() ||
-@@ -3418,7 +3445,8 @@
+@@ -3589,7 +3612,8 @@
      // takes these from Java's RenderCoordinates, which Aura doesn't have.
      recording_id_ = tab->GetHandle().raw_value();
      service_->CaptureTab(recording_id_, page, false, 1.f, -1, -1, base::BindOnce(
@@ -279,7 +281,7 @@
          Service::CapturePurpose::kPhoneStartup);
    }
 
-@@ -3521,10 +3549,22 @@
+@@ -3692,10 +3716,22 @@
    }
 
   private:
@@ -305,7 +307,7 @@
        Forget();
        return;
      }
-@@ -3539,7 +3579,8 @@
+@@ -3710,7 +3746,8 @@
 
    bool Current() const {
      auto* tab = page_ ? tabs::TabInterface::MaybeGetFromContents(page_.get()) : nullptr;
@@ -315,12 +317,13 @@
    }
 
    void Play(Recording recording) {
-@@ -3671,6 +3712,18 @@
+@@ -3842,6 +3879,19 @@
    bool busy_ = false;
    base::WeakPtrFactory<PhonePaint> weak_{this};
  };
 +
 +void PhonePageColors::PrimaryMainFrameRenderProcessGone(base::TerminationStatus) {
++  LockControls();
 +  auto* contents = web_contents();
 +  contents->GetPrimaryPage().RemoveUserData(&PhoneLinkClick::kKey);
 +  EndPull(false);
