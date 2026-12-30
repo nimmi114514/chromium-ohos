@@ -18,10 +18,14 @@ the HAP repository's phone UI and this repository's media patches.
 Copy the top-level C++ sources and headers into
 `ohos/adapter/multiprocess/` and the headers in `discard/` into
 `chrome/browser/performance_manager/policies/`. The HAP repository's
-`phone/build-engine.sh` does this only for `--experimental-phone-fork`.
+`phone/build-engine.sh` applies these patches to mobile browser builds
+starting with 1.1.4. The phone switch in Developer options defaults to off
+and requires confirmation and a restart. Tablets automatically use native
+children when supported and never request the fork service. Standalone probes
+use `--probe-engine` to build without the fork patches.
 Do not apply the patches to the desktop checkout.
 
-The browser requests one early server before ChromeMain. The server is
+On the same-UID path, the browser requests one early server before ChromeMain. The server is
 the direct parent of each child and owns its wait status. The adapter
 transfers descriptors over a private socket and accepts only renderer
 and utility arguments. Diagnostic stages use shared memory. The GPU stays
