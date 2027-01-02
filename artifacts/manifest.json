@@ -1,5 +1,5 @@
 {
-  "created": "2026-12-30T16:54:19.161046+00:00",
+  "created": "2027-01-02T10:12:44.512046+00:00",
   "chromiumVersion": "158.0.8116.0",
   "chromiumRevision": "566635fe3ce2912169a6ca76a00a7ee1d8e400e9",
   "api": 26,
@@ -10,13 +10,13 @@
   "runtimeValidation": "pending",
   "hap": {
     "path": "chromium-158.0.8116.0-ohos-api26-arm64-release-signed.hap",
-    "size": 193363337,
-    "sha256": "b941146fb65f4f7c2d58288b57a49d764eb58e3b75a04a0c8affeadee829d834"
+    "size": 193363343,
+    "sha256": "7dd318b3befd3b20a8480c4d132c149cd41a491cbc30decb4e8fb36f60011923"
   },
   "unsignedHap": {
     "path": "chromium-158.0.8116.0-ohos-api26-arm64-release-unsigned.hap",
-    "size": 193311158,
-    "sha256": "461251372c2eff1841752db37482c21b756ac8a5acda90c45b109589eb72066f"
+    "size": 193311170,
+    "sha256": "29bcb00d82f2e3122abe071c6ae5b1568b5f4761a069b90dd0eb2add26384fa5"
   },
   "nativeLibraries": [
     {
