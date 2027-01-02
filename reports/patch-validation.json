@@ -1,6 +1,6 @@
 {
   "revision": "566635fe3ce2912169a6ca76a00a7ee1d8e400e9",
-  "modified_files": 1161,
+  "modified_files": 1163,
   "added_files": 881,
   "deleted_files": 0,
   "replay_matches_worktree": true,
@@ -52,8 +52,8 @@
     },
     {
       "name": "0010-ohos-shared-components.patch",
-      "files": 735,
-      "sha256": "9caa3d548b98d9ef956b4cb88b1123f71d61c708ff0ed394f881d5696f9be27c"
+      "files": 737,
+      "sha256": "24c9a061bfca3bb7daf73c482f5c5448c611d5321a040829580815181e88c33a"
     }
   ]
 }

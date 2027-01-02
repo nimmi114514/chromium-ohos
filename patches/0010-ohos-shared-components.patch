@@ -114214,10 +114214,10 @@ index 8089e11d51..d3ef8660c7 100644
    }
 diff --git a/components/system_media_controls/ohos/system_media_controls_ohos.cc b/components/system_media_controls/ohos/system_media_controls_ohos.cc
 new file mode 100644
-index 0000000000..b4af893fbf
+index 0000000000..904ee29863
 --- /dev/null
 +++ b/components/system_media_controls/ohos/system_media_controls_ohos.cc
-@@ -0,0 +1,637 @@
+@@ -0,0 +1,612 @@
 +/*
 + * Copyright (c) 2023-2025 Huawei Device Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without
@@ -114251,6 +114251,7 @@ index 0000000000..b4af893fbf
 +
 +#include <bundle/native_interface_bundle.h>
 +
++#include <cstdlib>
 +#include <memory>
 +#include <utility>
 +
@@ -114260,7 +114261,8 @@ index 0000000000..b4af893fbf
 +#include "base/functional/callback_helpers.h"
 +#include "base/location.h"
 +#include "base/memory/ref_counted_memory.h"
-+#include "base/notimplemented.h"
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
 +#include "base/observer_list.h"
 +#include "base/process/process.h"
 +#include "base/strings/escape.h"
@@ -114334,101 +114336,57 @@ index 0000000000..b4af893fbf
 +                            std::move(scoped_file)));
 +}
 +
-+AVSessionCallback_Result PlayCallback(OH_AVSession* session,
-+                                      AVSession_ControlCommand command,
-+                                      void* user_data) {
-+  auto* controls = static_cast<SystemMediaControlsOhos*>(user_data);
-+  if (!controls || !controls->GetWeakPtr()) {
-+    LOG(ERROR) << "[AVSession]" << __func__
-+               << " Invalid controls object in callback";
-+    return AVSESSION_CALLBACK_RESULT_FAILURE;
-+  }
++// AVSession can deliver commands on a binder thread while the browser is
++// shutting down. Only copy the UI-created weak pointer under the lock.
++struct SessionTarget {
++  base::Lock lock;
++  OH_AVSession* session GUARDED_BY(lock) = nullptr;
++  base::WeakPtr<SystemMediaControlsOhos> controls GUARDED_BY(lock);
++};
 +
-+  content::GetUIThreadTaskRunner({})->PostTask(
-+      FROM_HERE,
-+      base::BindOnce(&SystemMediaControlsOhos::Play, controls->GetWeakPtr()));
-+
-+  return AVSESSION_CALLBACK_RESULT_SUCCESS;
++SessionTarget& BrowserSession() {
++  static base::NoDestructor<SessionTarget> target;
++  return *target;
 +}
 +
-+AVSessionCallback_Result PauseCallback(OH_AVSession* session,
-+                                       AVSession_ControlCommand command,
-+                                       void* user_data) {
-+  auto* controls = static_cast<SystemMediaControlsOhos*>(user_data);
-+  if (!controls || !controls->GetWeakPtr()) {
-+    LOG(ERROR) << "[AVSession]" << __func__
-+               << " Invalid controls object in callback";
++template <typename Method, typename... Args>
++AVSessionCallback_Result Dispatch(OH_AVSession* session,
++                                  Method method,
++                                  Args... args) {
++  auto& target = BrowserSession();
++  base::AutoLock lock(target.lock);
++  if (!session || session != target.session) {
 +    return AVSESSION_CALLBACK_RESULT_FAILURE;
 +  }
-+
-+  content::GetUIThreadTaskRunner({})->PostTask(
-+      FROM_HERE,
-+      base::BindOnce(&SystemMediaControlsOhos::Pause, controls->GetWeakPtr()));
-+  return AVSESSION_CALLBACK_RESULT_SUCCESS;
++  return content::GetUIThreadTaskRunner({})->PostTask(
++             FROM_HERE, base::BindOnce(method, target.controls, args...))
++             ? AVSESSION_CALLBACK_RESULT_SUCCESS
++             : AVSESSION_CALLBACK_RESULT_FAILURE;
 +}
 +
-+AVSessionCallback_Result StopCallback(OH_AVSession* session,
-+                                      AVSession_ControlCommand command,
-+                                      void* user_data) {
-+  auto* controls = static_cast<SystemMediaControlsOhos*>(user_data);
-+  if (!controls || !controls->GetWeakPtr()) {
-+    LOG(ERROR) << "[AVSession]" << __func__
-+               << " Invalid controls object in callback";
-+    return AVSESSION_CALLBACK_RESULT_FAILURE;
++AVSessionCallback_Result CommandCallback(OH_AVSession* session,
++                                         AVSession_ControlCommand command,
++                                         void*) {
++  switch (command) {
++    case CONTROL_CMD_PLAY:
++      return Dispatch(session, &SystemMediaControlsOhos::Play);
++    case CONTROL_CMD_PAUSE:
++      return Dispatch(session, &SystemMediaControlsOhos::Pause);
++    case CONTROL_CMD_STOP:
++      return Dispatch(session, &SystemMediaControlsOhos::Stop);
++    case CONTROL_CMD_PLAY_NEXT:
++      return Dispatch(session, &SystemMediaControlsOhos::Next);
++    case CONTROL_CMD_PLAY_PREVIOUS:
++      return Dispatch(session, &SystemMediaControlsOhos::Previous);
++    default:
++      return AVSESSION_CALLBACK_RESULT_FAILURE;
 +  }
-+
-+  content::GetUIThreadTaskRunner({})->PostTask(
-+      FROM_HERE,
-+      base::BindOnce(&SystemMediaControlsOhos::Stop, controls->GetWeakPtr()));
-+  return AVSESSION_CALLBACK_RESULT_SUCCESS;
-+}
-+
-+AVSessionCallback_Result PlayNextCallback(OH_AVSession* session,
-+                                          AVSession_ControlCommand command,
-+                                          void* user_data) {
-+  auto* controls = static_cast<SystemMediaControlsOhos*>(user_data);
-+  if (!controls || !controls->GetWeakPtr()) {
-+    LOG(ERROR) << "[AVSession]" << __func__
-+               << " Invalid controls object in callback";
-+    return AVSESSION_CALLBACK_RESULT_FAILURE;
-+  }
-+
-+  content::GetUIThreadTaskRunner({})->PostTask(
-+      FROM_HERE,
-+      base::BindOnce(&SystemMediaControlsOhos::Next, controls->GetWeakPtr()));
-+  return AVSESSION_CALLBACK_RESULT_SUCCESS;
-+}
-+
-+AVSessionCallback_Result PlayPreviousCallback(OH_AVSession* session,
-+                                              AVSession_ControlCommand command,
-+                                              void* user_data) {
-+  auto* controls = static_cast<SystemMediaControlsOhos*>(user_data);
-+  if (!controls || !controls->GetWeakPtr()) {
-+    LOG(ERROR) << "[AVSession]" << __func__
-+               << " Invalid controls object in callback";
-+    return AVSESSION_CALLBACK_RESULT_FAILURE;
-+  }
-+
-+  content::GetUIThreadTaskRunner({})->PostTask(
-+      FROM_HERE, base::BindOnce(&SystemMediaControlsOhos::Previous,
-+                                controls->GetWeakPtr()));
-+  return AVSESSION_CALLBACK_RESULT_SUCCESS;
 +}
 +
 +AVSessionCallback_Result SeekCallback(OH_AVSession* session,
 +                                      uint64_t seek_time,
-+                                      void* user_data) {
-+  auto* controls = static_cast<SystemMediaControlsOhos*>(user_data);
-+  if (!controls || !controls->GetWeakPtr()) {
-+    LOG(ERROR) << "[AVSession]" << __func__
-+               << " Invalid controls object in callback";
-+    return AVSESSION_CALLBACK_RESULT_FAILURE;
-+  }
-+
-+  content::GetUIThreadTaskRunner({})->PostTask(
-+      FROM_HERE, base::BindOnce(&SystemMediaControlsOhos::OnSeekTo,
-+                                controls->GetWeakPtr(), seek_time));
-+  return AVSESSION_CALLBACK_RESULT_SUCCESS;
++                                      void*) {
++  return Dispatch(session, &SystemMediaControlsOhos::OnSeekTo, seek_time);
 +}
 +}  // namespace
 +
@@ -114438,9 +114396,19 @@ index 0000000000..b4af893fbf
 +          {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {}
 +
 +SystemMediaControlsOhos::~SystemMediaControlsOhos() {
++  {
++    auto& target = BrowserSession();
++    base::AutoLock lock(target.lock);
++    if (target.session == av_session_) {
++      target.session = nullptr;
++      target.controls.reset();
++    }
++  }
 +  UnRegisterCallbacks();
 +  if (av_session_) {
-+    OH_AVSession_Deactivate(av_session_);
++    if (active_) {
++      OH_AVSession_Deactivate(av_session_);
++    }
 +    OH_AVSession_Destroy(av_session_);
 +    av_session_ = nullptr;
 +  }
@@ -114474,10 +114442,10 @@ index 0000000000..b4af893fbf
 +  }
 +
 +  AVSession_ErrCode register_play_ret =
-+      HandleCommandCallback(CONTROL_CMD_PLAY, PlayCallback, value);
++      HandleCommandCallback(CONTROL_CMD_PLAY, CommandCallback, value);
 +
 +  AVSession_ErrCode register_pause_ret =
-+      HandleCommandCallback(CONTROL_CMD_PAUSE, PauseCallback, value);
++      HandleCommandCallback(CONTROL_CMD_PAUSE, CommandCallback, value);
 +
 +  if (register_play_ret != AV_SESSION_ERR_SUCCESS ||
 +      register_pause_ret != AV_SESSION_ERR_SUCCESS) {
@@ -114497,7 +114465,7 @@ index 0000000000..b4af893fbf
 +  }
 +
 +  AVSession_ErrCode ret =
-+      HandleCommandCallback(CONTROL_CMD_STOP, StopCallback, value);
++      HandleCommandCallback(CONTROL_CMD_STOP, CommandCallback, value);
 +  if (ret != AV_SESSION_ERR_SUCCESS) {
 +    LOG(ERROR) << "[AVSession] " << __func__ << " failed,result:" << ret
 +               << " ,value: " << value;
@@ -114512,7 +114480,7 @@ index 0000000000..b4af893fbf
 +  }
 +
 +  AVSession_ErrCode ret =
-+      HandleCommandCallback(CONTROL_CMD_PLAY_NEXT, PlayNextCallback, value);
++      HandleCommandCallback(CONTROL_CMD_PLAY_NEXT, CommandCallback, value);
 +  if (ret != AV_SESSION_ERR_SUCCESS) {
 +    LOG(ERROR) << "[AVSession] " << __func__ << " failed,result:" << ret
 +               << " ,value: " << value;
@@ -114527,7 +114495,7 @@ index 0000000000..b4af893fbf
 +  }
 +
 +  AVSession_ErrCode ret = HandleCommandCallback(CONTROL_CMD_PLAY_PREVIOUS,
-+                                                PlayPreviousCallback, value);
++                                                CommandCallback, value);
 +  if (ret != AV_SESSION_ERR_SUCCESS) {
 +    LOG(ERROR) << "[AVSession] " << __func__ << " failed,result:" << ret
 +               << " ,value: " << value;
@@ -114553,7 +114521,13 @@ index 0000000000..b4af893fbf
 +}
 +
 +void SystemMediaControlsOhos::SetPlaybackStatus(PlaybackStatus value) {
-+  AVSession_PlaybackState state;
++  if (!active_ && value != PlaybackStatus::kStopped) {
++    if (OH_AVSession_Activate(av_session_) != AV_SESSION_ERR_SUCCESS) {
++      return;
++    }
++    active_ = true;
++  }
++  AVSession_PlaybackState state = PLAYBACK_STATE_STOPPED;
 +  switch (value) {
 +    case PlaybackStatus::kPlaying:
 +      state = PLAYBACK_STATE_PLAYING;
@@ -114569,9 +114543,11 @@ index 0000000000..b4af893fbf
 +  }
 +  AVSession_ErrCode ret = OH_AVSession_SetPlaybackState(av_session_, state);
 +  if (ret != AV_SESSION_ERR_SUCCESS) {
-+    LOG(ERROR) << "[AVSession] " << __func__ << " failed,result:" << ret
-+               << " ,state: " << state;
-+    return;
++    LOG(ERROR) << "[AVSession] SetPlaybackState failed: " << ret;
++  }
++  if (active_ && value == PlaybackStatus::kStopped) {
++    OH_AVSession_Deactivate(av_session_);
++    active_ = false;
 +  }
 +
 +  playing_ = (value == PlaybackStatus::kPlaying);
@@ -114620,40 +114596,36 @@ index 0000000000..b4af893fbf
 +}
 +
 +bool SystemMediaControlsOhos::GetVisibilityForTesting() const {
-+  NOTIMPLEMENTED();
-+  return false;
++  return active_;
 +}
 +
 +bool SystemMediaControlsOhos::Initialize() {
 +  OH_NativeBundle_ElementName main_element =
 +      OH_NativeBundle_GetMainElementName();
 +
-+  AVSession_ErrCode ret = OH_AVSession_Create(
-+      kDefaultSessionType, kDefaultSessionTag, main_element.bundleName,
-+      main_element.abilityName, &av_session_);
-+  if (ret == AV_SESSION_ERR_SERVICE_EXCEPTION) {
-+    LOG(WARNING) << __func__
-+                 << " [AVSession] OH_AVSession_Create failed as "
-+                    "AV_SESSION_ERR_SERVICE_EXCEPTION for bundleName:"
-+                 << main_element.bundleName
-+                 << " abilityName: " << main_element.abilityName
-+                 << ". This might be because System Media Control is already "
-+                    "created by host Application.";
-+    return is_initialized_;
++  // The bundle API transfers ownership of all three strings to the caller.
++  using OwnedString = std::unique_ptr<char, decltype(&std::free)>;
++  OwnedString bundle(main_element.bundleName, std::free);
++  OwnedString module(main_element.moduleName, std::free);
++  OwnedString ability(main_element.abilityName, std::free);
++  if (!bundle || !ability) {
++    return false;
 +  }
-+
++  AVSession_ErrCode ret = OH_AVSession_Create(
++      kDefaultSessionType, kDefaultSessionTag, bundle.get(), ability.get(),
++      &av_session_);
 +  if (ret != AV_SESSION_ERR_SUCCESS) {
 +    LOG(ERROR) << __func__
 +               << " [AVSession] OH_AVSession_Create failed,result:" << ret;
 +    return is_initialized_;
 +  }
-+  ret = OH_AVSession_Activate(av_session_);
-+  if (ret != AV_SESSION_ERR_SUCCESS) {
-+    LOG(ERROR) << __func__
-+               << " [AVSession] OH_AVSession_Activate failed,result:" << ret;
-+    return is_initialized_;
-+  }
 +  InitAvMetaData();
++  if (is_initialized_) {
++    auto& target = BrowserSession();
++    base::AutoLock lock(target.lock);
++    target.session = av_session_;
++    target.controls = GetWeakPtr();
++  }
 +  return is_initialized_;
 +}
 +
@@ -114696,8 +114668,7 @@ index 0000000000..b4af893fbf
 +
 +  AVMetadata_Result ret = setter(av_builder_, utf8_value.c_str());
 +  if (ret != AVMETADATA_SUCCESS) {
-+    LOG(ERROR) << "[AVSession] Set" << field_name << " failed, result: " << ret
-+               << " ,value: " << utf8_value;
++    LOG(ERROR) << "[AVSession] Set" << field_name << " failed, result: " << ret;
 +    return;
 +  }
 +  UpdateAvMetaData();
@@ -114706,18 +114677,22 @@ index 0000000000..b4af893fbf
 +void SystemMediaControlsOhos::UnRegisterCallbacks() {
 +  if (play_pause_enable_) {
 +    OH_AVSession_UnregisterCommandCallback(av_session_, CONTROL_CMD_PLAY,
-+                                           PlayCallback);
++                                           CommandCallback);
 +    OH_AVSession_UnregisterCommandCallback(av_session_, CONTROL_CMD_PAUSE,
-+                                           PauseCallback);
++                                           CommandCallback);
++  }
++  if (stop_enable_) {
++    OH_AVSession_UnregisterCommandCallback(av_session_, CONTROL_CMD_STOP,
++                                           CommandCallback);
 +  }
 +  if (previous_enable_) {
 +    OH_AVSession_UnregisterCommandCallback(
-+        av_session_, CONTROL_CMD_PLAY_PREVIOUS, PlayPreviousCallback);
++        av_session_, CONTROL_CMD_PLAY_PREVIOUS, CommandCallback);
 +  }
 +
 +  if (next_enable_) {
 +    OH_AVSession_UnregisterCommandCallback(av_session_, CONTROL_CMD_PLAY_NEXT,
-+                                           PlayNextCallback);
++                                           CommandCallback);
 +  }
 +
 +  if (seek_enable_) {
@@ -114775,7 +114750,7 @@ index 0000000000..b4af893fbf
 +
 +  av_position_->elapsedTime = position_ms;
 +  av_position_->updateTime =
-+      (base::Time::Now() - base::Time::UnixEpoch()).InMilliseconds();
++      base::TimeTicks::Now().since_origin().InMilliseconds();
 +  AVSession_ErrCode av_session_ret =
 +      OH_AVSession_SetPlaybackPosition(av_session_, av_position_.get());
 +  if (av_session_ret != AV_SESSION_ERR_SUCCESS) {
@@ -114857,10 +114832,10 @@ index 0000000000..b4af893fbf
 +}  // namespace system_media_controls
 diff --git a/components/system_media_controls/ohos/system_media_controls_ohos.h b/components/system_media_controls/ohos/system_media_controls_ohos.h
 new file mode 100644
-index 0000000000..041d26111f
+index 0000000000..e0d52c7d18
 --- /dev/null
 +++ b/components/system_media_controls/ohos/system_media_controls_ohos.h
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,161 @@
 +/*
 + * Copyright (c) 2023-2025 Huawei Device Co., Ltd.
 + * Redistribution and use in source and binary forms, with or without
@@ -114948,7 +114923,7 @@ index 0000000000..041d26111f
 +  void SetAlbum(const std::u16string& value) override;
 +  void SetThumbnail(const SkBitmap& bitmap) override;
 +  void SetPosition(const media_session::MediaPosition& position) override;
-+  void ClearThumbnail() override {}
++  void ClearThumbnail() override { SetThumbnail(SkBitmap()); }
 +  void ClearMetadata() override;
 +  void UpdateDisplay() override {}
 +  bool GetVisibilityForTesting() const override;
@@ -114977,7 +114952,7 @@ index 0000000000..041d26111f
 +                        const std::string& field_name);
 +
 +  void UpdateAvMetaData();
-+  void ClearPosition();
++  void ClearPosition() override;
 +  void UpdatePosition();
 +
 +  void StartPositionUpdateTimer();
@@ -114996,9 +114971,10 @@ index 0000000000..041d26111f
 +
 +  std::optional<media_session::MediaPosition> position_;
 +  base::RepeatingTimer position_update_timer_;
++  bool active_ = false;
 +  bool playing_ = false;
 +
-+  int64_t duration_ms_;
++  int64_t duration_ms_ = 0;
 +
 +  RAW_PTR_EXCLUSION OH_AVSession* av_session_ = nullptr;
 +  RAW_PTR_EXCLUSION OH_AVMetadataBuilder* av_builder_ = nullptr;
@@ -119315,6 +119291,45 @@ index 0000000000..cbbd6e5d93
 +
 +#endif  // CONTENT_BROWSER_MEDIA_KEY_SYSTEM_SUPPORT_OHOS_H_
 \ No newline at end of file
+diff --git a/content/browser/media/media_keys_listener_manager_impl.cc b/content/browser/media/media_keys_listener_manager_impl.cc
+index 609e46ffd0..1758d1b23c 100644
+--- a/content/browser/media/media_keys_listener_manager_impl.cc
++++ b/content/browser/media/media_keys_listener_manager_impl.cc
+@@ -331,8 +331,7 @@ void MediaKeysListenerManagerImpl::StartListeningForMediaKeysIfNecessary() {
+     return;
+   }
+
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+-  // Create SystemMediaControls with the SingletonHwnd.
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OHOS)
+   browser_system_media_controls_ =
+       system_media_controls::SystemMediaControls::Create(
+           media::AudioManager::GetGlobalAppName());
+@@ -356,9 +355,15 @@ void MediaKeysListenerManagerImpl::StartListeningForMediaKeysIfNecessary() {
+             browser_system_media_controls_.get(),
+             base::UnguessableToken::Null());
+   } else {
++#if BUILDFLAG(IS_OHOS)
++    // The OHOS global key listener is a stub. Retry AVSession on the next
++    // action change if the system service was temporarily unavailable.
++    return;
++#else
+     media_keys_listener_ = ui::MediaKeysListener::Create(
+         this, ui::MediaKeysListener::Scope::kGlobal);
+     CHECK(media_keys_listener_, base::NotFatalUntil::M160);
++#endif
+   }
+   EnsureAuxiliaryServices();
+ }
+@@ -381,7 +386,7 @@ void MediaKeysListenerManagerImpl::UpdateWhichKeysAreListenedFor() {
+
+   if (browser_system_media_controls_) {
+     UpdateSystemMediaControlsEnabledControls();
+-  } else {
++  } else if (media_keys_listener_) {
+     UpdateMediaKeysListener();
+   }
+ }
 diff --git a/content/browser/media/session/media_session_controller.cc b/content/browser/media/session/media_session_controller.cc
 index adbbc03b96..3c8e7c8a76 100644
 --- a/content/browser/media/session/media_session_controller.cc
@@ -135904,6 +135919,20 @@ index 3255a21ea9..e4bee66708 100644
  };
  
  MEDIA_EXPORT const char* GetDecoderName(AudioDecoderType type);
+diff --git a/media/base/media_switches.cc b/media/base/media_switches.cc
+index 6ddd8169a2..85b8f9da7c 100644
+--- a/media/base/media_switches.cc
++++ b/media/base/media_switches.cc
+@@ -665,7 +665,8 @@ BASE_FEATURE(kH264SkipUnspecifiedNalus,
+
+ // Enables handling of hardware media keys for controlling media.
+ BASE_FEATURE(kHardwareMediaKeyHandling,
+-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_OHOS) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || \
++    BUILDFLAG(IS_MAC)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #elif BUILDFLAG(IS_LINUX)
+ #if BUILDFLAG(USE_MPRIS)
 diff --git a/media/base/media_switches.h b/media/base/media_switches.h
 index 85e5f08b56..86a53cfcf6 100644
 --- a/media/base/media_switches.h
